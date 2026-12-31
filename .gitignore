@@ -1,0 +1,30 @@
+# Rust
+/rust-core/target/
+**/*.rs.bk
+
+# IDE
+/.idea/
+/android/.idea/
+*.iml
+
+# Android / Gradle
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+*.hprof
+
+# Generated native libs & UniFFI bindings (built by build-rust.ps1)
+/android/app/src/main/jniLibs/
+/android/app/src/main/java/uniffi/
+
+# OS
+.DS_Store
+Thumbs.db
