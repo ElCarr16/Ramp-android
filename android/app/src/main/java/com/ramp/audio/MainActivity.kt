@@ -186,15 +186,25 @@ import uniffi.ramp_core.initRustCore
 import uniffi.ramp_core.parseAndMatchPlaylist
 import java.util.UUID
 
+/**
+ * [ID] Aktivitas utama RAMP Android yang menginisialisasi Rust Core, mengikat [RampPlaybackService],
+ * serta mengelola state data pengguna dan UI pustaka musik Jetpack Compose.
+ * [EN] Main entry activity for RAMP Android that initializes the Rust Core, binds [RampPlaybackService],
+ * and hosts user data state along with the Jetpack Compose music library UI.
+ */
 class MainActivity : ComponentActivity() {
 
+    // ID: Referensi ke service pemutar aktif saat terikat | EN: Reference to the active playback service while bound
     private var playbackService by mutableStateOf<RampPlaybackService?>(null)
+    // ID: Menandai apakah koneksi ServiceConnection masih aktif | EN: Tracks whether the ServiceConnection is currently bound
     private var isBound = false
+    // ID: State Compose reaktif untuk pengaturan & data pengguna | EN: Reactive Compose state for user settings and app data
     private var userDataState by mutableStateOf<UserAppData?>(null)
-    // Non-observable mirror: high-frequency stats (listening seconds, resume position)
-    // are written here without triggering a full-tree recomposition every second.
+    // ID: Salinan non-observable untuk statistik berfrekuensi tinggi (detik putar, posisi resume) agar tidak memicu recomposition penuh setiap detik
+    // EN: Non-observable mirror for high-frequency stats (listening seconds, resume position) to avoid full-tree recomposition every second
     private var backingData: UserAppData = UserAppData()
 
+    // ID: Koneksi binding ke RampPlaybackService untuk sinkronisasi awal konfigurasi pengguna | EN: Binding connection to RampPlaybackService for initial user-data sync
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as? RampPlaybackService.LocalBinder
@@ -210,16 +220,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * [ID] Mengonfigurasi tampilan edge-to-edge, refresh rate layar tertinggi, Rust Core, memuat data pengguna,
+     * memulai/mengikat service pemutar, dan me-render pohon UI Compose utama.
+     * [EN] Configures edge-to-edge rendering, highest display refresh rate, Rust Core, loads user data,
+     * starts/binds the playback service, and mounts the root Compose UI tree.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestHighestRefreshRate()
+        // ID: Inisialisasi modul native Rust (decoder, DSP, tag reader) | EN: Initialize native Rust core modules (decoder, DSP, tag reader)
         initRustCore()
 
+        // ID: Muat preferensi, playlist, dan statistik tersimpan ke mirror dan state UI | EN: Load persisted preferences, playlists, and stats into both mirror and UI state
         val loaded = UserDataStore.load(this)
         backingData = loaded
         userDataState = loaded
 
+        // ID: Jalankan foreground-capable service lalu ikat untuk kontrol langsung | EN: Start the playback service and bind to it for direct control
         val intent = Intent(this, RampPlaybackService::class.java)
         startService(intent)
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -235,6 +254,7 @@ class MainActivity : ComponentActivity() {
                     RampLibraryApp(
                         userData = currentData,
                         isServiceReady = playbackService != null,
+                        // ID: Pembaruan reaktif (memperbarui UI sekaligus backingData dan opsional simpan ke disk) | EN: Reactive update (updates both UI state and backingData, optionally persisting to disk)
                         onUpdateUserData = { persist, transform ->
                             val updated = transform(backingData)
                             backingData = updated
@@ -243,6 +263,7 @@ class MainActivity : ComponentActivity() {
                                 UserDataStore.saveAsync(this@MainActivity, updated)
                             }
                         },
+                        // ID: Pembaruan senyap hanya ke backingData tanpa memicu recomposition UI | EN: Silent update writing only to backingData without triggering UI recomposition
                         onSilentUpdate = { persist, transform ->
                             val updated = transform(backingData)
                             backingData = updated
@@ -286,6 +307,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * [ID] Menyimpan data pengguna terakhir secara sinkron dari [backingData] dan melepaskan ikatan service.
+     * [EN] Synchronously persists the latest [backingData] to storage and unbinds the playback service.
+     */
     override fun onDestroy() {
         UserDataStore.save(this, backingData)
         if (isBound) {
@@ -295,6 +320,10 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /**
+     * [ID] Meminta mode tampilan dengan refresh rate tertinggi pada resolusi fisik yang sama (Android 11+) agar animasi dan vinyl berputar mulus.
+     * [EN] Requests the highest display refresh rate at the current physical resolution (Android 11+) for smooth UI animations and vinyl rotation.
+     */
     private fun requestHighestRefreshRate() {
         try {
             val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
@@ -312,6 +341,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * [ID] Opsi filter pustaka berdasarkan tingkatan kualitas audio (Hi-Res, Lossless SQ, HQ, STD, atau semua).
+ * [EN] Library filter options based on audio quality tier (Hi-Res, Lossless SQ, HQ, STD, or all).
+ */
 private enum class QualityFilter(val label: String, val tier: QualityTier?) {
     ALL("All", null),
     HI_RES("HI-RES", QualityTier.HI_RES),
@@ -320,6 +353,10 @@ private enum class QualityFilter(val label: String, val tier: QualityTier?) {
     STD("STD", QualityTier.STANDARD)
 }
 
+/**
+ * [ID] Kriteria pengurutan daftar lagu dan grup pada pustaka musik.
+ * [EN] Sorting criteria for tracks and grouped entries in the music library.
+ */
 private enum class LibrarySort(val labelId: String, val labelEn: String) {
     TITLE("Judul", "Title"),
     ARTIST("Artis", "Artist"),
@@ -328,6 +365,10 @@ private enum class LibrarySort(val labelId: String, val labelEn: String) {
     DURATION("Durasi", "Duration")
 }
 
+/**
+ * [ID] Ringkasan satu entri grup (Artis, Album, Genre, atau Folder) beserta jumlah lagu, total durasi, kualitas terbaik, dan lagu sampel sampul.
+ * [EN] Aggregated metadata for a library group (Artist, Album, Genre, or Folder) including track count, total duration, best quality tier, and representative cover track.
+ */
 private data class GroupEntry(
     val name: String,
     val count: Int,
@@ -336,6 +377,10 @@ private data class GroupEntry(
     val coverTrack: TrackMetadata?
 )
 
+/**
+ * [ID] Tab navigasi utama pustaka musik beserta label dwibahasa dan ikonnya.
+ * [EN] Primary navigation tabs of the music library with bilingual labels and icons.
+ */
 private enum class LibraryTab(val labelId: String, val labelEn: String, val icon: ImageVector) {
     TRACKS("Lagu", "Tracks", Icons.Rounded.LibraryMusic),
     ARTISTS("Artis", "Artists", Icons.Rounded.Person),
@@ -348,6 +393,14 @@ private enum class LibraryTab(val labelId: String, val labelEn: String, val icon
     STATS("Statistik", "Stats", Icons.Rounded.BarChart)
 }
 
+/**
+ * [ID] Root Composable aplikasi pustaka musik RAMP yang mengelola izin penyimpanan, pemindaian MediaStore,
+ * filter/pengurutan/pengelompokan, statistik harian, manajemen playlist, navigasi 4 arah, mini player,
+ * overlay [NowPlayingScreen], serta semua dialog pengaturan audio dan aplikasi.
+ * [EN] Root Composable of the RAMP music library app managing storage permissions, MediaStore scanning,
+ * filtering/sorting/grouping, daily listening stats, playlist management, 4-direction navigation, mini player,
+ * [NowPlayingScreen] overlay, and all audio/app settings dialogs.
+ */
 @Composable
 fun RampLibraryApp(
     userData: UserAppData,
@@ -383,6 +436,7 @@ fun RampLibraryApp(
     val scope = rememberCoroutineScope()
     val playbackState by RampPlaybackService.uiState.collectAsState()
 
+    // ID: Pilih izin baca audio sesuai versi Android (API 33+ vs versi sebelumnya) | EN: Select audio read permission based on Android API level (API 33+ vs legacy)
     val audioPermission = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
@@ -408,6 +462,7 @@ fun RampLibraryApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    // ID: Terapkan metadata override lokal hasil edit pengguna di atas daftar lagu mentah MediaStore | EN: Overlay user-edited metadata overrides onto raw MediaStore tracks
     var rawTracks by remember { mutableStateOf<List<TrackMetadata>>(emptyList()) }
     val tracks = remember(rawTracks, userData.metadataOverrides) {
         if (userData.metadataOverrides.isEmpty()) rawTracks
@@ -439,6 +494,7 @@ fun RampLibraryApp(
     var libRightDrawerOpen by remember { mutableStateOf(false) }
     var selectedGroupFilter by remember { mutableStateOf<String?>(null) }
 
+    // ID: Tangani tombol kembali agar menutup drawer navigasi terlebih dahulu sebelum keluar | EN: Intercept system Back to close open navigation drawers before exiting
     BackHandler(enabled = libRightDrawerOpen || drawerState.isOpen) {
         if (libRightDrawerOpen) libRightDrawerOpen = false
         else if (drawerState.isOpen) scope.launch { drawerState.close() }
@@ -461,10 +517,18 @@ fun RampLibraryApp(
 
     val latestUserData by rememberUpdatedState(userData)
 
+    /**
+     * [ID] Helper lokal untuk memperbarui state data pengguna secara reaktif dan menyimpannya ke disk.
+     * [EN] Local helper to reactively update user data state and persist it to disk.
+     */
     fun updateUser(persist: Boolean = true, transform: (UserAppData) -> UserAppData) {
         onUpdateUserData(persist, transform)
     }
 
+    /**
+     * [ID] Membuka pintasan halaman EQ Pro di NowPlayingScreen jika ada lagu aktif, atau dialog Output Audio jika belum ada lagu diputar.
+     * [EN] Opens the EQ Pro page shortcut in NowPlayingScreen when a track is active, or falls back to the Audio Output dialog otherwise.
+     */
     fun openEqShortcut() {
         if (playbackState.currentTrack != null) {
             requestedPlayerPage = 4
@@ -475,7 +539,8 @@ fun RampLibraryApp(
         }
     }
 
-    // Track recently played, play count, daily stats buckets, listening seconds, and ListenBrainz scrobble
+    // ID: Catat riwayat putar (maks 100), jumlah pemutaran, dan bucket statistik harian saat lagu aktif berganti
+    // EN: Record play history (up to 100), play counts, and daily stats buckets whenever the current track changes
     LaunchedEffect(playbackState.currentTrack?.uri) {
         val track = playbackState.currentTrack ?: return@LaunchedEffect
         val uri = track.uri
@@ -500,6 +565,8 @@ fun RampLibraryApp(
         }
     }
 
+    // ID: Akumulasi detik mendengarkan harian per detik via onSilentUpdate (persist tiap 5 detik), simpan posisi terakhir, dan kirim scrobble ListenBrainz setelah 20 detik
+    // EN: Accumulate per-second daily listening time via onSilentUpdate (persisting every 5s), save resume position, and submit ListenBrainz scrobble after 20s
     LaunchedEffect(playbackState.isPlaying, playbackState.currentTrack?.uri) {
         var secsOnTrack = 0
         while (playbackState.isPlaying) {
@@ -545,7 +612,8 @@ fun RampLibraryApp(
         }
     }
 
-    // Flush silent listening seconds into visible Compose state whenever the user opens Stats
+    // ID: Sinkronkan statistik senyap dari backingData ke state UI Compose saat tab Statistik dibuka dan setiap 5 detik selama pemutaran
+    // EN: Flush silent listening stats from backingData into visible Compose state when Stats tab opens and every 5s while playing
     LaunchedEffect(activeLibraryTab, playbackState.isPlaying) {
         if (activeLibraryTab == LibraryTab.STATS) {
             updateUser(persist = false) { it }
@@ -556,6 +624,8 @@ fun RampLibraryApp(
         }
     }
 
+    // ID: Launcher SAF untuk mengimpor banyak file playlist sekaligus (.m3u8/.ramp.json) dan mencocokkannya via Rust core
+    // EN: SAF launcher to batch-import multiple playlist files (.m3u8/.ramp.json) and match tracks via Rust core
     val multiImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -611,6 +681,8 @@ fun RampLibraryApp(
         }
     }
 
+    // ID: Launcher SAF untuk mengekspor playlist ke format .ramp.json atau .m3u8 via Rust core
+    // EN: SAF launcher to export a playlist into .ramp.json or .m3u8 format via Rust core
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { destUri ->
@@ -642,6 +714,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Menambah atau menghapus URI lagu dari daftar favorit pengguna.
+     * [EN] Toggles a track URI in or out of the user's favorites set.
+     */
     fun toggleFavorite(uri: String) {
         updateUser { cur ->
             val nextFavs = cur.favoriteUris.toMutableSet()
@@ -650,6 +726,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Menambahkan satu URI lagu ke playlist tujuan jika belum ada di dalamnya.
+     * [EN] Appends a single track URI to the target playlist if not already present.
+     */
     fun addTrackToPlaylist(playlistId: String, uri: String) {
         updateUser { cur ->
             val updatedList = cur.playlists.map { pl ->
@@ -661,6 +741,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Menambahkan sekumpulan URI lagu ke playlist tujuan tanpa duplikasi.
+     * [EN] Appends a batch of track URIs to the target playlist while preventing duplicates.
+     */
     fun addTracksToPlaylist(playlistId: String, uris: List<String>) {
         if (uris.isEmpty()) return
         updateUser { cur ->
@@ -674,6 +758,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Membuat playlist baru dengan nama tertentu dan opsional satu lagu awal.
+     * [EN] Creates a new playlist with the given name and an optional initial track URI.
+     */
     fun createPlaylist(name: String, initialUri: String? = null) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -685,6 +773,10 @@ fun RampLibraryApp(
         updateUser { cur -> cur.copy(playlists = cur.playlists + newPl) }
     }
 
+    /**
+     * [ID] Membuat playlist baru berisi sekumpulan URI lagu unik.
+     * [EN] Creates a new playlist populated with a deduplicated list of track URIs.
+     */
     fun createPlaylistWithTracks(name: String, uris: List<String>) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -696,6 +788,10 @@ fun RampLibraryApp(
         updateUser { cur -> cur.copy(playlists = cur.playlists + newPl) }
     }
 
+    /**
+     * [ID] Memperbarui urutan lagu di dalam playlist sesuai hasil drag/reorder pengguna.
+     * [EN] Replaces a playlist's track order after user drag-and-drop reordering.
+     */
     fun reorderPlaylist(playlistId: String, newOrder: List<String>) {
         updateUser { cur ->
             val updatedList = cur.playlists.map { pl ->
@@ -705,6 +801,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Menghapus sekumpulan URI lagu terpilih dari suatu playlist.
+     * [EN] Removes a selected set of track URIs from the specified playlist.
+     */
     fun removeTracksFromPlaylist(playlistId: String, urisToRemove: Set<String>) {
         if (urisToRemove.isEmpty()) return
         updateUser { cur ->
@@ -717,6 +817,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Mengubah nama playlist yang sudah ada.
+     * [EN] Renames an existing playlist.
+     */
     fun renamePlaylist(playlistId: String, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
@@ -728,11 +832,19 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Menghapus playlist dari data pengguna dan menutup tampilan detailnya bila sedang aktif.
+     * [EN] Deletes a playlist from user data and exits its detail view if currently selected.
+     */
     fun deletePlaylist(playlistId: String) {
         if (selectedPlaylistId == playlistId) selectedPlaylistId = null
         updateUser { cur -> cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId }) }
     }
 
+    /**
+     * [ID] Memulai pemindaian pustaka audio MediaStore secara inkremental dan menyimpan hasilnya ke [LibraryCache].
+     * [EN] Triggers an incremental MediaStore audio library scan and persists the result to [LibraryCache].
+     */
     fun triggerScan() {
         if (isScanning) return
         scope.launch {
@@ -747,6 +859,8 @@ fun RampLibraryApp(
         }
     }
 
+    // ID: Muat cache pustaka saat izin audio tersedia (atau pindai jika kosong) dan minta izin notifikasi pada Android 13+
+    // EN: Load cached library once audio permission is granted (or scan if empty) and request notification permission on Android 13+
     LaunchedEffect(hasPermission) {
         if (hasPermission && rawTracks.isEmpty()) {
             val cached = LibraryCache.load(context)
@@ -764,6 +878,8 @@ fun RampLibraryApp(
         }
     }
 
+    // ID: Pulihkan lagu dan posisi putar terakhir satu kali saat daftar lagu dan service sudah siap
+    // EN: Restore the last played track and seek position once both the library and service are ready
     LaunchedEffect(tracks, userData.lastPlayedUri, isServiceReady) {
         if (isServiceReady && !restoredOnce && tracks.isNotEmpty() && playbackState.currentTrack == null) {
             restoredOnce = true
@@ -779,6 +895,8 @@ fun RampLibraryApp(
         userData.playlists.find { it.id == selectedPlaylistId }
     }
 
+    // ID: Filter & urutkan daftar lagu sesuai tab aktif, tier kualitas, grup terpilih, kata kunci pencarian, dan opsi sorting
+    // EN: Filter and sort tracks by active tab, quality tier, selected group, search query, and sort criteria
     val filteredTracks = remember(
         tracks,
         searchQuery,
@@ -821,6 +939,8 @@ fun RampLibraryApp(
             matchesTier && matchesGroup && matchesQuery
         }
 
+        // ID: Pertahankan urutan asli playlist dan riwayat (kecuali pengguna memilih sort kustom di Riwayat)
+        // EN: Preserve natural order for playlists and history (unless custom sorting was explicitly chosen in History)
         if ((activeLibraryTab == LibraryTab.PLAYLISTS && activePlaylist != null) ||
             (activeLibraryTab == LibraryTab.HISTORY && !historyCustomSort)
         ) {
@@ -845,6 +965,10 @@ fun RampLibraryApp(
         }
     }
 
+    /**
+     * [ID] Mengelompokkan lagu berdasarkan selector (Artis/Album/Genre/Folder), memfilter kualitas & pencarian, lalu mengurutkan entri grup.
+     * [EN] Groups tracks by the provided selector (Artist/Album/Genre/Folder), applies quality and search filters, and sorts the resulting groups.
+     */
     fun buildGroups(selector: (TrackMetadata) -> String): List<GroupEntry> {
         val q = searchQuery.trim().lowercase()
         val scoped = tracks.filter { selectedFilter.tier == null || it.qualityTier == selectedFilter.tier }
@@ -894,6 +1018,8 @@ fun RampLibraryApp(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
+        // ID: Deteksi orientasi layar dan preferensi navigasi 4 arah (Atas, Bawah, Sidebar Kiri, Sidebar Kanan)
+        // EN: Detect screen orientation/width and resolve 4-direction navigation mode (Top, Bottom, Left Sidebar, Right Sidebar)
         val isLandscape = maxWidth > maxHeight
         val isWide = maxWidth >= 720.dp
         val isTopNavbar = userData.navigationStyle == NavigationStyle.TOP_NAVBAR
@@ -906,6 +1032,10 @@ fun RampLibraryApp(
         if (!hasPermission) {
             PermissionPrompt(onRequest = { permissionLauncher.launch(audioPermission) })
         } else {
+            /**
+             * [ID] Kolom konten utama pustaka: header, bar pencarian/filter/sub-kategori, konten tab aktif, mini player, dan navbar bawah.
+             * [EN] Main library content column: header, search/filter/sub-category bars, active tab content, mini player, and bottom navbar.
+             */
             @Composable
             fun LibraryMainColumn(modifier: Modifier, showTopChrome: Boolean) {
                 val inPlaylistDetail = activeLibraryTab == LibraryTab.PLAYLISTS && activePlaylist != null
@@ -970,7 +1100,8 @@ fun RampLibraryApp(
                         }
                     }
 
-                    // Toggleable inline search bar (hidden by default for clean minimal UI)
+                    // ID: Bar pencarian inline yang dapat disembunyikan demi tampilan minimalis (otomatis tampil di lanskap sidebar)
+                    // EN: Toggleable inline search bar (hidden by default for clean minimal UI; shown in landscape sidebar mode)
                     AnimatedVisibility(visible = !inPlaylistDetail && (showSearchBox || (isLandscape && isAnySidebar))) {
                         Row(
                             modifier = Modifier
@@ -1006,7 +1137,8 @@ fun RampLibraryApp(
                         }
                     }
 
-                    // Sub-category strip when inside Browse (Artists/Albums/Genres/Folders) or Insights (History/Stats) in Navbar mode
+                    // ID: Strip sub-kategori saat berada di grup Koleksi (Artis/Album/Genre/Folder) atau Lainnya (Riwayat/Statistik) pada mode Navbar
+                    // EN: Sub-category strip when inside Browse (Artists/Albums/Genres/Folders) or Insights (History/Stats) in Navbar mode
                     val inBrowseGroup = activeLibraryTab in listOf(LibraryTab.ARTISTS, LibraryTab.ALBUMS, LibraryTab.GENRES, LibraryTab.FOLDERS)
                     val inInsightsGroup = activeLibraryTab == LibraryTab.HISTORY || activeLibraryTab == LibraryTab.STATS
                     if (isAnyNavbar && !inPlaylistDetail && (inBrowseGroup || inInsightsGroup)) {
@@ -1411,6 +1543,8 @@ fun RampLibraryApp(
                 }
             }
 
+            // ID: Rakit tata letak navigasi 4 arah: rail permanen saat lanskap atau drawer geser kiri/kanan saat potret
+            // EN: Assemble 4-direction navigation shell: persistent rail in landscape or left/right slide drawers in portrait
             when {
                 isLeftSidebar && isLandscape -> {
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -1599,6 +1733,8 @@ fun RampLibraryApp(
             }
         }
 
+        // ID: Overlay layar penuh NowPlayingScreen dengan transisi slide-vertikal + skala
+        // EN: Full-screen NowPlayingScreen overlay with vertical slide and scale transition
         AnimatedVisibility(
             visible = showFullPlayer && playbackState.currentTrack != null,
             enter = slideInVertically(spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)) { it } +
@@ -1707,6 +1843,7 @@ fun RampLibraryApp(
             }
         }
 
+        // ID: Dialog Pengaturan RAMP utama | EN: Main RAMP Settings dialog
         if (showSettingsDialog) {
             SettingsDialog(
                 userData = userData,
@@ -1771,6 +1908,7 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Hub Pengaturan Suara & Mesin Audio (Poweramp-style) | EN: Poweramp-style Audio Engine & Sound Hub dialog
         if (showSoundHubDialog) {
             SoundSettingsHubDialog(
                 userData = userData,
@@ -1804,6 +1942,7 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Dialog Alur Sinyal Audio (Decoder -> DSP -> Output) | EN: Audio Signal Chain info dialog (Decoder -> DSP -> Output)
         if (showAudioInfoDialog) {
             val activeTrack = playbackState.currentTrack?.let { cur ->
                 tracks.find { it.uri == cur.uri } ?: cur
@@ -1817,6 +1956,7 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Dialog konfigurasi mesin output audio (Encoding, Sample Rate, Buffer) | EN: Audio Output Engine configuration dialog (Encoding, Sample Rate, Buffer)
         if (showOutputDialog) {
             AudioOutputDialog(
                 config = userData.outputConfig,
@@ -1829,6 +1969,7 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Dialog pemilihan format ekspor playlist (.ramp.json vs .m3u8) | EN: Export format picker dialog (.ramp.json vs .m3u8)
         exportFormatTarget?.let { pl ->
             AlertDialog(
                 onDismissRequest = { exportFormatTarget = null },
@@ -1868,6 +2009,7 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Dialog tambah lagu ke playlist yang ada atau buat playlist baru | EN: Add-to-playlist picker/creator dialog
         playlistTargetTrack?.let { target ->
             AddToPlaylistDialog(
                 track = target,
@@ -1887,6 +2029,14 @@ fun RampLibraryApp(
     }
 }
 
+/**
+ * [ID] Dialog pengaturan utama RAMP: pintasan Sound Hub & Info Audio, bahasa aplikasi,
+ * gaya navigasi 4 arah terpisah untuk Pustaka & Now Playing, mode gelap/terang, 7 gaya UI,
+ * 10 tema aksen, timer tidur, Micro Fade-In, pengaturan terjemahan lirik, ListenBrainz scrobble, dan pindai ulang pustaka.
+ * [EN] Main RAMP settings dialog: Sound Hub & Audio Info shortcuts, app language,
+ * independent 4-direction navigation styles for Library & Now Playing, dark/light mode, 7 UI design styles,
+ * 10 accent color themes, sleep timer, Micro Fade-In, lyrics translation settings, ListenBrainz scrobbling, and library rescan.
+ */
 @Composable
 private fun SettingsDialog(
     userData: UserAppData,
@@ -1980,7 +2130,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // Language
+                // ID: Pilihan bahasa antarmuka (Indonesia / Inggris) | EN: Application UI language toggle (Indonesian / English)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1994,7 +2144,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // Navigation Style (Library & Now Playing independently selectable — 4 options in 2x2 grid)
+                // ID: Gaya navigasi 4 arah terpisah untuk Pustaka & Now Playing (grid 2x2) | EN: Independent 4-direction navigation styles for Library & Now Playing (2x2 grid)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("Navigasi Pustaka", "Library Navigation"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                     NavigationStyle.entries.chunked(2).forEach { pair ->
@@ -2055,7 +2205,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // Dark / Light mode
+                // ID: Pengalih mode tema Gelap / Terang | EN: Dark / Light color mode toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2074,7 +2224,8 @@ private fun SettingsDialog(
                     }
                 }
 
-                // 7 UI Design Styles (Minimalist default, Glassmorphism, Neo-Brutalism, Neumorphism, Claymorphism, Editorial, Retro-Futuristic)
+                // ID: Pilihan 7 gaya desain UI (Minimalist, Glassmorphism, Neo-Brutalism, Neumorphism, Claymorphism, Editorial, Retro-Futuristic)
+                // EN: 7 UI design style presets (Minimalist default, Glassmorphism, Neo-Brutalism, Neumorphism, Claymorphism, Editorial, Retro-Futuristic)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("Tema Gaya UI", "UI Design Theme"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2119,7 +2270,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // 10 Accent Color Themes (2 rows of 5 swatches)
+                // ID: Pilihan 10 tema warna aksen (2 baris x 5 swatch) | EN: 10 accent color theme swatches (2 rows of 5)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2168,7 +2319,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // Sleep Timer
+                // ID: Pengaturan Timer Tidur cepat (Mati, 15m, 30m, 60m) | EN: Quick Sleep Timer preset selector (Off, 15m, 30m, 60m)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val timerLabel = if (sleepRemainingMs != null) {
                         val rm = sleepRemainingMs / 60_000L
@@ -2194,7 +2345,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // Micro Fade-In
+                // ID: Sakelar Micro Fade-In anti-pop saat mulai/lanjut putar | EN: Anti-pop Micro Fade-In toggle on play/resume
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2208,7 +2359,7 @@ private fun SettingsDialog(
                     )
                 }
 
-                // Lyrics Translation Target & Display Mode
+                // ID: Target bahasa terjemahan lirik dan mode tampilan (Dual-Line vs Ganti) | EN: Lyrics translation target language and display mode (Dual-Line vs Replace)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("Bahasa Terjemahan Lirik", "Lyrics Translation Language"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2243,7 +2394,7 @@ private fun SettingsDialog(
                     }
                 }
 
-                // ListenBrainz Scrobbling
+                // ID: Konfigurasi ListenBrainz Scrobble (sakelar aktif & token pengguna) | EN: ListenBrainz scrobbling configuration (enable switch & user token)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2287,6 +2438,10 @@ private fun SettingsDialog(
     )
 }
 
+/**
+ * [ID] Dialog konfigurasi Mesin Output Audio (telemetri stream aktif, format sampel/encoding, sample rate, dan mode buffer/latensi).
+ * [EN] Audio Output Engine configuration dialog displaying active stream telemetry, sample format/encoding, sample rate, and buffer/latency mode.
+ */
 @Composable
 private fun AudioOutputDialog(
     config: AudioOutputConfig,
@@ -2382,6 +2537,10 @@ private fun AudioOutputDialog(
     )
 }
 
+/**
+ * [ID] Tampilan daftar playlist pengguna dalam mode Grid maupun List beserta aksi buat baru, impor massal, ekspor, dan hapus.
+ * [EN] User playlists view supporting Grid and List layouts with create, batch import, export, and delete actions.
+ */
 @Composable
 private fun PlaylistsListView(
     playlists: List<UserPlaylist>,
@@ -2603,6 +2762,10 @@ private fun PlaylistsListView(
     }
 }
 
+/**
+ * [ID] Kartu grid untuk satu entri grup pustaka (Artis/Album/Genre/Folder) dengan thumbnail sampul dan lencana jumlah lagu.
+ * [EN] Grid card representing a library group entry (Artist/Album/Genre/Folder) with cover thumbnail and track count badge.
+ */
 @Composable
 private fun GroupGridCard(
     group: GroupEntry,
@@ -2659,6 +2822,10 @@ private fun GroupGridCard(
     }
 }
 
+/**
+ * [ID] Baris daftar (standar atau ringkas) untuk satu entri grup pustaka lengkap dengan jumlah lagu dan total durasi.
+ * [EN] List row (standard or compact) for a library group entry showing track count and cumulative duration.
+ */
 @Composable
 private fun GroupListRow(
     group: GroupEntry,
@@ -2734,6 +2901,10 @@ private fun GroupListRow(
     }
 }
 
+/**
+ * [ID] Dialog pemilih playlist untuk menambahkan satu lagu ke playlist yang sudah ada atau langsung membuat playlist baru.
+ * [EN] Dialog allowing the user to add a track to an existing playlist or create a new playlist on the fly.
+ */
 @Composable
 private fun AddToPlaylistDialog(
     track: TrackMetadata,
@@ -2782,6 +2953,10 @@ private fun AddToPlaylistDialog(
     )
 }
 
+/**
+ * [ID] Bar aksi cepat di atas daftar lagu berisi tombol Putar Semua, Acak Semua, pemilih kriteria & arah pengurutan, serta ringkasan jumlah dan durasi.
+ * [EN] Quick action strip above track lists providing Play All, Shuffle All, sort field & direction controls, and total track count/duration summary.
+ */
 @Composable
 private fun QuickPlayShuffleBar(
     tracks: List<TrackMetadata>,
@@ -2898,6 +3073,10 @@ private fun QuickPlayShuffleBar(
     }
 }
 
+/**
+ * [ID] Garis progress pemutaran tipis pada mini player; mengisolasi koleksi `positionFlow` agar hanya strip ini yang ter-recompose.
+ * [EN] Thin playback progress bar for the mini player; isolates `positionFlow` collection so only this strip recomposes.
+ */
 @Composable
 private fun MiniProgressStrip(durationMs: Long) {
     val colors = LocalRampColors.current
@@ -2921,6 +3100,12 @@ private fun MiniProgressStrip(durationMs: Long) {
     )
 }
 
+/**
+ * [ID] Bilah Mini Player melayang di bagian bawah pustaka dengan sampul, kualitas audio, tombol EQ/Prev/Play-Pause/Next,
+ * progress bar, gesture geser ke atas untuk membuka layar penuh, dan geser horizontal kiri/kanan untuk ganti lagu.
+ * [EN] Floating Mini Player bar at the bottom of the library showing cover art, quality badge, EQ/Prev/Play-Pause/Next controls,
+ * progress strip, swipe-up gesture to expand full player, and horizontal swipe left/right to skip tracks.
+ */
 @Composable
 private fun MiniNowPlayingBar(
     track: TrackMetadata,
@@ -2958,6 +3143,7 @@ private fun MiniNowPlayingBar(
                 alpha = 1f - p
             }
             .rampStyledCard(baseCorner = if (compact) 14.dp else 20.dp, selected = true, elevated = true, fillOverride = colors.barBg)
+            // ID: Gesture tarik ke atas untuk membuka NowPlayingScreen layar penuh | EN: Vertical swipe-up gesture to expand full-screen NowPlayingScreen
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { dragAccumY = 0f },
@@ -2970,6 +3156,7 @@ private fun MiniNowPlayingBar(
                     }
                 )
             }
+            // ID: Gesture geser horizontal kiri/kanan untuk lompat lagu berikutnya/sebelumnya dengan animasi spring | EN: Horizontal swipe left/right gesture to skip next/previous track with spring snap-back
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { change, dragAmount ->
@@ -3074,6 +3261,10 @@ private fun MiniNowPlayingBar(
     }
 }
 
+/**
+ * [ID] Layar permintaan izin baca penyimpanan audio sebelum pemindaian pustaka musik dapat dilakukan.
+ * [EN] Permission prompt screen requesting audio storage access before scanning the music library.
+ */
 @Composable
 private fun PermissionPrompt(onRequest: () -> Unit) {
     val colors = LocalRampColors.current
@@ -3104,6 +3295,12 @@ private fun PermissionPrompt(onRequest: () -> Unit) {
     }
 }
 
+/**
+ * [ID] Bilah header utama pustaka menampilkan judul tab aktif, total lagu, tombol menu drawer kiri/kanan,
+ * tombol pencarian, filter, pemilih mode tampilan (List/Compact/Grid), dan pengaturan.
+ * [EN] Main library header bar displaying the active section title, total track count, optional left/right drawer triggers,
+ * search & filter toggles, view mode menu (List/Compact/Grid), and settings button.
+ */
 @Composable
 private fun HeaderBar(
     sectionTitle: String,
@@ -3239,6 +3436,10 @@ private fun HeaderBar(
     }
 }
 
+/**
+ * [ID] Bilah navigasi 5 item utama pustaka (Lagu, Koleksi, Playlist, Favorit, Lainnya) yang mendukung penempatan di bawah maupun di atas layar (`isTopBar`).
+ * [EN] 5-item primary library navigation bar (Tracks, Browse, Playlists, Favorites, More) supporting both bottom and top bar placement (`isTopBar`).
+ */
 @Composable
 private fun RampBottomNavBar(
     activeTab: LibraryTab,
@@ -3317,6 +3518,10 @@ private fun RampBottomNavBar(
     }
 }
 
+/**
+ * [ID] Panel sidebar/rail navigasi vertikal berisi seluruh 9 tab pustaka dan tombol pintasan bawah (EQ, Output, Mode Tampilan, Pindai Ulang, Pengaturan).
+ * [EN] Vertical navigation rail/sidebar listing all 9 library tabs plus footer quick actions (EQ, Output, View Mode, Rescan, Settings).
+ */
 @Composable
 private fun LandscapeNavRail(
     railWidth: androidx.compose.ui.unit.Dp,
@@ -3433,6 +3638,10 @@ private fun LandscapeNavRail(
     }
 }
 
+/**
+ * [ID] Strip filter horizontal berisi pemilih kriteria & arah pengurutan serta chip filter kualitas audio (All, HI-RES, SQ, HQ, STD) beserta jumlah lagunya.
+ * [EN] Horizontal filter strip containing sort field/direction controls and audio quality tier chips (All, HI-RES, SQ, HQ, STD) with track counts.
+ */
 @Composable
 private fun FilterRow(
     tracks: List<TrackMetadata>,
@@ -3547,6 +3756,10 @@ private fun FilterRow(
     }
 }
 
+/**
+ * [ID] Kartu grid untuk satu lagu dengan sampul persegi, indikator equalizer aktif saat diputar, lencana kualitas, klik untuk putar, dan tekan lama untuk Putar Berikutnya.
+ * [EN] Grid card for a single track displaying square artwork, animated equalizer overlay when playing, quality badge, tap-to-play, and long-press to Play Next.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackGridCard(
@@ -3602,6 +3815,10 @@ private fun TrackGridCard(
     }
 }
 
+/**
+ * [ID] Baris daftar lagu (mode penuh atau ringkas) menampilkan sampul, judul, artis/album, spesifikasi teknis, durasi, ikon favorit, dan menu opsi (Favorit, Putar Berikutnya, Tambah ke Playlist).
+ * [EN] Track list row (standard or compact) showing artwork, title, artist/album, technical audio spec, duration, favorite indicator, and overflow actions (Favorite, Play Next, Add to Playlist).
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackRow(
@@ -3743,6 +3960,10 @@ private fun TrackRow(
     }
 }
 
+/**
+ * [ID] Animasi 3 batang equalizer mini berulang tanpa henti sebagai penanda visual lagu yang sedang diputar.
+ * [EN] Infinite 3-bar animated mini equalizer indicator visually highlighting the currently playing track.
+ */
 @Composable
 internal fun MiniEqualizerBars(color: Color) {
     val transition = rememberInfiniteTransition(label = "eqBars")
@@ -3768,6 +3989,10 @@ internal fun MiniEqualizerBars(color: Color) {
     }
 }
 
+/**
+ * [ID] Lencana pil berwarna untuk menampilkan tingkatan kualitas audio lagu (`HI-RES`, `SQ`, `HQ`, atau `STD`).
+ * [EN] Color-coded pill badge indicating a track's audio quality tier (`HI-RES`, `SQ`, `HQ`, or `STD`).
+ */
 @Composable
 fun QualityBadge(tier: QualityTier) {
     val (label, color) = when (tier) {
@@ -3787,6 +4012,10 @@ fun QualityBadge(tier: QualityTier) {
     }
 }
 
+/**
+ * [ID] Memformat spesifikasi teknis audio lagu menjadi string ringkas (format, sample rate kHz, bit depth, bitrate).
+ * [EN] Formats a track's technical audio properties into a concise summary string (codec format, sample rate kHz, bit depth, bitrate).
+ */
 private fun formatTechSpec(track: TrackMetadata): String {
     val parts = mutableListOf(track.formatAudio)
     track.sampleRate?.let { sr ->
@@ -3798,6 +4027,10 @@ private fun formatTechSpec(track: TrackMetadata): String {
     return parts.joinToString(" • ")
 }
 
+/**
+ * [ID] Memformat durasi milidetik menjadi string waktu `m:ss`.
+ * [EN] Formats a duration in milliseconds into an `m:ss` timestamp string.
+ */
 fun formatDuration(ms: Long): String {
     val totalSecs = (ms / 1000L).coerceAtLeast(0L)
     val mins = totalSecs / 60L
@@ -3805,6 +4038,10 @@ fun formatDuration(ms: Long): String {
     return "%d:%02d".format(mins, secs)
 }
 
+/**
+ * [ID] Mengambil nama file asli (`DISPLAY_NAME`) dari `content://` URI melalui `ContentResolver`.
+ * [EN] Queries the original display file name (`DISPLAY_NAME`) of a `content://` URI via `ContentResolver`.
+ */
 private fun queryDisplayName(context: Context, uri: Uri): String? {
     return try {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

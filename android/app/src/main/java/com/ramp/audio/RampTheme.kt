@@ -30,26 +30,49 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+/**
+ * [ID] Mode kecerahan tema antarmuka RAMP.
+ * [EN] Brightness mode for the RAMP user interface theme.
+ */
 enum class ThemeMode {
+    /** [ID] Mode gelap untuk kenyamanan di lingkungan redup. | [EN] Dark mode for low-light environments. */
     DARK,
+    /** [ID] Mode terang untuk keterbacaan tinggi. | [EN] Light mode for bright-environment legibility. */
     LIGHT
 }
 
+/**
+ * [ID] Tujuh gaya desain antarmuka (UI Design Style) autentik yang didukung RAMP, mengatur
+ * palet permukaan, radius sudut, border/bayangan, latar ambient, dan keluarga huruf.
+ * [EN] Seven authentic UI design styles supported by RAMP, controlling surface palettes,
+ * corner radii, borders/shadows, ambient backdrops, and typography.
+ */
 enum class UiDesignStyle(
     val labelId: String,
     val labelEn: String,
     val descId: String,
     val descEn: String
 ) {
+    /** [ID] Minimalis bersih, ringan & modern. | [EN] Clean, airy & modern minimalist look. */
     MINIMALIST("Minimalist", "Minimalist", "Bersih, ringan & modern", "Clean, airy & modern"),
+    /** [ID] Kaca buram (frosted glass) + kilau diagonal & orb latar. | [EN] Frosted glass with diagonal sheen & luminous background orbs. */
     GLASSMORPHISM("Glassmorphism", "Glassmorphism", "Kaca buram bercahaya + orb warna", "Frosted glass + luminous color orbs"),
+    /** [ID] Neo-Brutalisme: border tebal, sudut tegas & bayangan solid. | [EN] Neo-Brutalism: bold borders, sharp corners & hard offset shadows. */
     NEO_BRUTALISM("Neo-Brutalism", "Neo-Brutalism", "Garis tebal, sudut tegas & bayangan solid", "Bold borders, sharp corners & hard shadows"),
+    /** [ID] Neumorfisme: permukaan timbul 3D matte dengan dual-shadow. | [EN] Neumorphism: soft extruded 3D matte surfaces with dual shadows. */
     NEUMORPHISM("Neumorphism", "Neumorphism", "Permukaan timbul lembut 3D matte", "Soft tactile 3D extruded surfaces"),
+    /** [ID] Claymorfisme: kartu bantal 3D empuk & sudut ekstra bulat. | [EN] Claymorphism: plush 3D puffed pillows with extra-rounded corners. */
     CLAYMORPHISM("Claymorphism", "Claymorphism", "Bantal 3D empuk & sudut ekstra bulat", "Plush 3D puffed pillows & soft depth"),
+    /** [ID] Editorial klasik bergaya cetak majalah dengan font Serif. | [EN] Classic magazine print aesthetic paired with Serif typography. */
     EDITORIAL("Editorial", "Editorial", "Gaya majalah klasik & tipografi Serif", "Magazine print aesthetic & Serif headings"),
+    /** [ID] Retro-Futuristic cyber-HUD neon, grid synthwave & font Monospace. | [EN] Retro-Futuristic neon cyber-HUD, synthwave grid & Monospace font. */
     RETRO_FUTURISTIC("Retro-Futuristic", "Retro-Futuristic", "Neon cyber-HUD, grid & font Monospace", "Neon synthwave HUD, scanlines & Monospace")
 }
 
+/**
+ * [ID] Sepuluh palet warna aksen pilihan pengguna yang menyesuaikan kontras mode gelap & terang.
+ * [EN] Ten selectable accent color palettes tuned for dark and light mode contrast.
+ */
 enum class AccentTheme(
     val label: String,
     val primaryDark: Color,
@@ -68,6 +91,10 @@ enum class AccentTheme(
     MONOCHROME("Titanium Mono", Color(0xFFE2E8F0), Color(0xFF334155), Color(0xFF64748B))
 }
 
+/**
+ * [ID] Token palet warna terpadu (immutable) untuk seluruh komponen UI RAMP via [LocalRampColors].
+ * [EN] Unified immutable color token set provided across all RAMP UI components via [LocalRampColors].
+ */
 @Immutable
 data class RampColors(
     val isDark: Boolean,
@@ -88,6 +115,12 @@ data class RampColors(
     val trackInactive: Color
 )
 
+/**
+ * [ID] Membangun [RampColors] berdasarkan kombinasi [ThemeMode], [AccentTheme], dan [UiDesignStyle]
+ * untuk seluruh 7 gaya desain pada mode gelap maupun terang.
+ * [EN] Builds a [RampColors] palette from [ThemeMode], [AccentTheme], and [UiDesignStyle]
+ * covering all 7 design styles in both dark and light modes.
+ */
 fun buildRampColors(
     mode: ThemeMode,
     accentTheme: AccentTheme,
@@ -267,14 +300,20 @@ fun buildRampColors(
     }
 }
 
+/** [ID] CompositionLocal penyedia palet warna aktif ([RampColors]). | [EN] CompositionLocal supplying active [RampColors]. */
 val LocalRampColors = compositionLocalOf {
     buildRampColors(ThemeMode.DARK, AccentTheme.CYAN, UiDesignStyle.MINIMALIST)
 }
 
+/** [ID] CompositionLocal penyedia gaya desain aktif ([UiDesignStyle]). | [EN] CompositionLocal supplying active [UiDesignStyle]. */
 val LocalRampStyle = compositionLocalOf {
     UiDesignStyle.MINIMALIST
 }
 
+/**
+ * [ID] Menghitung radius sudut (`Dp`) yang disesuaikan dengan [style] aktif dari nilai dasar [base].
+ * [EN] Computes the corner radius (`Dp`) adapted to the active [style] from [base].
+ */
 fun styleCornerDp(style: UiDesignStyle, base: Dp = 14.dp): Dp = when (style) {
     UiDesignStyle.MINIMALIST -> base
     UiDesignStyle.GLASSMORPHISM -> (base + 4.dp).coerceAtMost(24.dp)
@@ -285,9 +324,11 @@ fun styleCornerDp(style: UiDesignStyle, base: Dp = 14.dp): Dp = when (style) {
     UiDesignStyle.RETRO_FUTURISTIC -> 6.dp
 }
 
+/** [ID] Mengembalikan [Shape] sudut membulat sesuai [style] aktif. | [EN] Returns a rounded [Shape] matching the active [style]. */
 fun styleShape(style: UiDesignStyle, base: Dp = 14.dp): Shape =
     RoundedCornerShape(styleCornerDp(style, base))
 
+/** [ID] Memetakan keluarga huruf (Serif untuk Editorial, Monospace untuk Retro-Futuristic). | [EN] Maps font family (Serif for Editorial, Monospace for Retro-Futuristic). */
 fun styleFontFamily(style: UiDesignStyle): FontFamily = when (style) {
     UiDesignStyle.EDITORIAL -> FontFamily.Serif
     UiDesignStyle.RETRO_FUTURISTIC -> FontFamily.Monospace
@@ -295,7 +336,10 @@ fun styleFontFamily(style: UiDesignStyle): FontFamily = when (style) {
 }
 
 /**
- * Applies authentic visual treatment for all 7 UI design styles to any container/card.
+ * [ID] Menerapkan perlakuan visual autentik untuk seluruh 7 gaya desain UI ([UiDesignStyle])
+ * pada kontainer atau kartu (latar, kilau gradien, border, serta bayangan/pendar `drawBehind`).
+ * [EN] Applies authentic visual styling for all 7 UI design styles ([UiDesignStyle]) to any
+ * container/card (fill, sheen gradients, borders, and `drawBehind` shadows or neon glow).
  */
 @Composable
 fun Modifier.rampStyledCard(
@@ -311,6 +355,7 @@ fun Modifier.rampStyledCard(
     val fill = fillOverride ?: if (selected) colors.cardSelectedBg else colors.cardBg
 
     return when (style) {
+        // ID: 1. Minimalist — latar bersih dengan border tipis saat dipilih/elevated | EN: 1. Minimalist — clean surface with subtle border when selected/elevated
         UiDesignStyle.MINIMALIST -> {
             this
                 .clip(shape)
@@ -321,6 +366,7 @@ fun Modifier.rampStyledCard(
                 )
         }
 
+        // ID: 2. Glassmorphism — kaca buram + kilau diagonal + bingkai gradien bercahaya | EN: 2. Glassmorphism — frosted glass + diagonal sheen + luminous gradient rim
         UiDesignStyle.GLASSMORPHISM -> {
             val topHighlight = if (colors.isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.68f)
             val diagonalSheen = Brush.linearGradient(
@@ -349,6 +395,7 @@ fun Modifier.rampStyledCard(
                 .border(width = if (selected) 1.6.dp else 1.15.dp, brush = rimBrush, shape = shape)
         }
 
+        // ID: 3. Neo-Brutalism — bayangan offset solid keras + border tebal 2.4dp | EN: 3. Neo-Brutalism — hard solid offset shadow + bold 2.4dp border
         UiDesignStyle.NEO_BRUTALISM -> {
             val shadowColor = if (colors.isDark) colors.accent.copy(alpha = 0.92f) else Color(0xFF111111)
             val borderColor = if (selected) colors.accent else colors.border
@@ -368,6 +415,7 @@ fun Modifier.rampStyledCard(
                 .border(2.4.dp, borderColor, shape)
         }
 
+        // ID: 4. Neumorphism — dual-shadow (terang kiri-atas & gelap kanan-bawah) timbul 3D | EN: 4. Neumorphism — dual light/dark shadows for tactile 3D extruded depth
         UiDesignStyle.NEUMORPHISM -> {
             val lightShadow = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.95f)
             val darkShadow = if (colors.isDark) Color.Black.copy(alpha = 0.60f) else Color(0xFF9FB0C7).copy(alpha = 0.72f)
@@ -405,6 +453,7 @@ fun Modifier.rampStyledCard(
                 )
         }
 
+        // ID: 5. Claymorphism — bayangan jatuh lembut + gradien inner-highlight bantal 3D | EN: 5. Claymorphism — soft drop shadow + vertical inner highlight/shade pillow
         UiDesignStyle.CLAYMORPHISM -> {
             val outerDrop = if (colors.isDark) Color(0x99040610) else Color(0x4D7F91BD)
             val innerTop = if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.92f)
@@ -433,6 +482,7 @@ fun Modifier.rampStyledCard(
                 )
         }
 
+        // ID: 6. Editorial — sudut tegas dengan garis bingkai tipis ala tata letak cetak | EN: 6. Editorial — crisp corners with fine hairline print-style border
         UiDesignStyle.EDITORIAL -> {
             this
                 .clip(shape)
@@ -440,6 +490,7 @@ fun Modifier.rampStyledCard(
                 .border(if (selected) 1.6.dp else 0.85.dp, if (selected) colors.accent else colors.border, shape)
         }
 
+        // ID: 7. Retro-Futuristic — pendar neon luar (outer glow) + bingkai cyber-HUD | EN: 7. Retro-Futuristic — outer neon stroke glow + sharp cyber-HUD frame
         UiDesignStyle.RETRO_FUTURISTIC -> {
             val glowColor = if (selected) colors.accent else colors.border
             this
@@ -461,7 +512,10 @@ fun Modifier.rampStyledCard(
 }
 
 /**
- * Full-screen ambient backdrop matching the active UI Design Style.
+ * [ID] Latar belakang ambient layar penuh yang mengikuti [UiDesignStyle] aktif: orb kaca
+ * (Glassmorphism), grid HUD synthwave + horizon glow (Retro-Futuristic), atau pendar lembut (Claymorphism).
+ * [EN] Full-screen ambient backdrop matching the active [UiDesignStyle]: luminous glass orbs
+ * (Glassmorphism), synthwave HUD grid + horizon glows (Retro-Futuristic), or soft glows (Claymorphism).
  */
 @Composable
 fun RampStyleBackdrop(modifier: Modifier = Modifier) {
@@ -475,7 +529,7 @@ fun RampStyleBackdrop(modifier: Modifier = Modifier) {
     ) {
         when (style) {
             UiDesignStyle.GLASSMORPHISM -> {
-                // Rich layered luminous gradient orbs so frosted glass cards visibly refract color
+                // ID: Tiga orb gradien radial agar kartu kaca buram membiaskan warna | EN: Three layered radial orbs so frosted glass cards visibly refract color
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -515,7 +569,7 @@ fun RampStyleBackdrop(modifier: Modifier = Modifier) {
             }
 
             UiDesignStyle.RETRO_FUTURISTIC -> {
-                // Synthwave HUD grid + subtle CRT scanlines + dual neon horizon glow
+                // ID: Grid HUD synthwave 36dp + pendar neon ganda atas/bawah | EN: 36dp synthwave HUD grid + dual top/bottom neon horizon glows
                 val gridColor = colors.accent.copy(alpha = if (colors.isDark) 0.10f else 0.11f)
                 val step = 36.dp.toPx()
                 var x = 0f
@@ -549,6 +603,7 @@ fun RampStyleBackdrop(modifier: Modifier = Modifier) {
             }
 
             UiDesignStyle.CLAYMORPHISM -> {
+                // ID: Pendar radial halus di sudut diagonal untuk kedalaman 3D | EN: Soft diagonal radial glows accentuating 3D clay card depth
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.16f), Color.Transparent),
@@ -574,6 +629,12 @@ fun RampStyleBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * [ID] Tema akar aplikasi RAMP yang membungkus `MaterialTheme`, menyediakan [LocalRampColors]
+ * dan [LocalRampStyle], menganimasikan transisi warna 320 ms, dan menyesuaikan tipografi aktif.
+ * [EN] Root RAMP theme wrapping `MaterialTheme`, providing [LocalRampColors] and [LocalRampStyle],
+ * smoothly animating color transitions over 320 ms, and applying style-specific typography.
+ */
 @Composable
 fun RampTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
@@ -582,6 +643,7 @@ fun RampTheme(
     content: @Composable () -> Unit
 ) {
     val target = buildRampColors(themeMode, accentTheme, designStyle)
+    // ID: Animasi transisi warna halus 320 ms saat tema/gaya berubah | EN: Smooth 320 ms color transition when theme or design style changes
     val animSpec = tween<Color>(durationMillis = 320)
 
     val accent by animateColorAsState(target.accent, animSpec, label = "accent")
@@ -619,6 +681,7 @@ fun RampTheme(
         trackInactive = trackInactive
     )
 
+    // ID: Terapkan keluarga font gaya aktif ke seluruh skala tipografi | EN: Apply active style's font family across the Material typography scale
     val fontFamily = styleFontFamily(designStyle)
     val baseTypo = Typography()
     val customTypo = Typography(
@@ -647,6 +710,7 @@ fun RampTheme(
         )
     }
 
+    // ID: Sediakan token warna & gaya desain ke subtree Composable | EN: Provide color tokens & design style to the Composable subtree
     CompositionLocalProvider(
         LocalRampColors provides rampColors,
         LocalRampStyle provides designStyle

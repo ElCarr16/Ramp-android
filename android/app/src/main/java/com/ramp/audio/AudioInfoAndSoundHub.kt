@@ -68,6 +68,15 @@ import uniffi.ramp_core.getDspSettings
 import uniffi.ramp_core.updateDspSettings
 import kotlin.math.roundToInt
 
+/**
+ * [ID] Dialog diagnostik "Info Audio" yang menampilkan diagram vertikal alur sinyal audio
+ * (Trek -> Dekoder Rust Symphonia -> Resampler -> DSP Float32 -> Kontrol Volume -> Output
+ * AudioTrack -> Perangkat Keras) beserta kartu skor Fidelitas & DSP (0–100).
+ *
+ * [EN] Diagnostic "Audio Info" dialog rendering the full vertical audio signal-chain diagram
+ * (Track -> Rust Symphonia Decoder -> Resampler -> Float32 DSP -> Volume Control -> AudioTrack
+ * Output -> Hardware Device) along with transparent Fidelity & DSP score cards (0–100).
+ */
 @Composable
 fun AudioInfoFlowDialog(
     track: TrackMetadata?,
@@ -81,12 +90,13 @@ fun AudioInfoFlowDialog(
     val coreInfo = remember { getCoreInfo() }
     val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.68f).dp.coerceIn(220.dp, 560.dp)
 
+    // ID: Resolusi sample rate sumber vs output & bit-depth untuk deteksi resampling | EN: Resolve source vs output sample rate & bit-depth to detect resampling
     val srcSr = telemetry.sourceSampleRateHz.takeIf { it > 0 } ?: (track?.sampleRate?.toInt() ?: 44_100)
     val outSr = telemetry.sampleRateHz.takeIf { it > 0 } ?: srcSr
     val srcBd = telemetry.sourceBitDepth.takeIf { it > 0 } ?: (track?.bitDepth?.toInt() ?: 16)
     val resampled = outSr != srcSr
 
-    // Compute transparent Fidelity & DSP scores (Poweramp-style)
+    // ID: Skor Fidelitas (tier kualitas trek, bit-depth output, Bit-Perfect, USB DAC) | EN: Fidelity score (track quality tier, output bit-depth, Bit-Perfect, USB DAC)
     val fidelityScore = remember(track, telemetry, dsp, userData.bitPerfectMode) {
         var score = 45
         when (track?.qualityTier) {
@@ -102,8 +112,9 @@ fun AudioInfoFlowDialog(
         score.coerceIn(10, 100)
     }
 
+    // ID: Skor DSP berdasarkan fitur pipeline Float32 Rust yang aktif | EN: DSP score based on active Rust Float32 processing features
     val dspScore = remember(dsp, telemetry, userData.bitPerfectMode) {
-        var score = 68 // Float32 internal Rust DSP pipeline baseline
+        var score = 68 // ID: Skor dasar pipeline internal DSP Float32 Rust | EN: Baseline for Rust Float32 internal DSP pipeline
         if (dsp.enabled && !userData.bitPerfectMode) score += 14
         if (dsp.replayGain != ReplayGainMode.OFF) score += 6
         if (dsp.crossfeed > 0.05f || dsp.stereoWidth != 1.0f) score += 5
@@ -112,6 +123,7 @@ fun AudioInfoFlowDialog(
         score.coerceIn(10, 100)
     }
 
+    // ID: Pilih ikon perangkat keras output sesuai tipe rute aktif | EN: Select hardware output icon matching detected device route type
     val deviceIcon = when (telemetry.deviceTypeLabel) {
         "USB DAC" -> Icons.Rounded.Usb
         "Bluetooth" -> Icons.Rounded.Bluetooth
@@ -135,7 +147,7 @@ fun AudioInfoFlowDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // 1. Track
+                // ID: Tahap 1 — Sumber berkas trek & format asli | EN: Stage 1 — Track source & native audio format
                 SignalChainNode(
                     icon = Icons.Rounded.Audiotrack,
                     title = tr("Trek", "Track"),
@@ -151,7 +163,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 2. Decoder
+                // ID: Tahap 2 — Dekoder native Rust Symphonia | EN: Stage 2 — Native Rust Symphonia decoder
                 SignalChainNode(
                     icon = Icons.Rounded.Memory,
                     title = tr("Dekoder", "Decoder"),
@@ -162,7 +174,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 3. Resampler / Upsampling
+                // ID: Tahap 3 — Resampler/upsampling atau bypass native | EN: Stage 3 — Resampler/upsampling or native bypass
                 SignalChainNode(
                     icon = Icons.Rounded.Speed,
                     title = if (resampled) tr("Upsampling / Resampler", "Resampler") else "Resampler",
@@ -181,7 +193,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 4. DSP
+                // ID: Tahap 4 — Pipeline DSP (EQ 10-Band, Tone, ReplayGain, Crossfade) | EN: Stage 4 — DSP pipeline (10-Band EQ, Tone, ReplayGain, Crossfade)
                 SignalChainNode(
                     icon = Icons.Rounded.GraphicEq,
                     title = "DSP",
@@ -198,7 +210,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 5. Volume Control
+                // ID: Tahap 5 — Kontrol volume software, Preamp, Micro Fade-In & Fokus | EN: Stage 5 — Software volume boost, Preamp, Micro Fade-In & Audio Focus
                 SignalChainNode(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = tr("Kontrol Volume", "Volume Control"),
@@ -209,7 +221,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 6. Output
+                // ID: Tahap 6 — Engine output AudioTrack (encoding, performa, latensi) | EN: Stage 6 — AudioTrack output engine (encoding, performance, latency)
                 SignalChainNode(
                     icon = Icons.Rounded.HighQuality,
                     title = "Output",
@@ -221,7 +233,7 @@ fun AudioInfoFlowDialog(
                     showArrowBelow = true
                 )
 
-                // 7. Hardware Output Device
+                // ID: Tahap 7 — Perangkat keras output fisik | EN: Stage 7 — Physical hardware output device
                 SignalChainNode(
                     icon = deviceIcon,
                     title = tr("Perangkat Output", "Output Device"),
@@ -234,7 +246,7 @@ fun AudioInfoFlowDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Fidelity & DSP Score Card (matching Poweramp Screenshot 2)
+                // ID: Kartu ringkasan skor Fidelitas & DSP | EN: Fidelity & DSP summary score card
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.cardBg,
@@ -282,6 +294,12 @@ fun AudioInfoFlowDialog(
     )
 }
 
+/**
+ * [ID] Simpul tunggal pada diagram vertikal alur sinyal audio ([AudioInfoFlowDialog]) dengan
+ * lencana ikon bulat, konektor panah ke tahap berikutnya, dan daftar baris detail teknis.
+ * [EN] Single vertical node in the audio signal-chain diagram ([AudioInfoFlowDialog]) with a
+ * circular icon badge, downward arrow connector, and technical detail lines.
+ */
 @Composable
 private fun SignalChainNode(
     icon: ImageVector,
@@ -334,6 +352,14 @@ private fun SignalChainNode(
     }
 }
 
+/**
+ * [ID] Dialog pusat pengaturan mesin audio ("Suara / Audio Engine Hub"): navigasi cepat ke
+ * Info Audio, Output Engine, dan Equalizer, serta kontrol langsung Bit-Perfect, Resampler,
+ * ReplayGain, Fokus Suara, Crossfade (0–12 dtk), dan Micro Fade-In anti-pop.
+ * [EN] Central "Audio Engine" settings hub dialog providing quick navigation to Audio Info,
+ * Output Engine, and Equalizer, plus direct controls for Bit-Perfect, Resampler, ReplayGain,
+ * Audio Focus, Crossfade (0–12 s), and anti-pop Micro Fade-In.
+ */
 @Composable
 fun SoundSettingsHubDialog(
     userData: UserAppData,
@@ -370,7 +396,7 @@ fun SoundSettingsHubDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Info Audio
+                // ID: 1. Pintasan ke diagram alur sinyal Info Audio | EN: 1. Shortcut to Audio Info signal-chain dialog
                 SoundHubNavRow(
                     title = tr("Info Audio", "Audio Info"),
                     subtitle = if (telemetry.sampleRateHz > 0) {
@@ -385,7 +411,7 @@ fun SoundSettingsHubDialog(
                     }
                 )
 
-                // 2. Output Audio
+                // ID: 2. Pintasan ke pengaturan Output Engine | EN: 2. Shortcut to Audio Output Engine settings
                 SoundHubNavRow(
                     title = tr("Output Audio", "Audio Output"),
                     subtitle = "${userData.outputConfig.encoding.label} • ${userData.outputConfig.sampleRate.label} • ${userData.outputConfig.performance.label}",
@@ -396,7 +422,7 @@ fun SoundSettingsHubDialog(
                     }
                 )
 
-                // 3. Equalizer
+                // ID: 3. Pintasan ke Equalizer 10-Band, Tone, Spatial & AutoEq | EN: 3. Shortcut to 10-Band EQ, Tone, Spatial & AutoEq
                 SoundHubNavRow(
                     title = "Equalizer",
                     subtitle = tr("10-Band EQ Pro, Bass/Treble, Spatial & Profil AutoEq", "10-Band EQ Pro, Tone, Spatial & AutoEq Profiles"),
@@ -409,7 +435,7 @@ fun SoundSettingsHubDialog(
 
                 HorizontalDivider(color = colors.border)
 
-                // 4. Bit Perfect
+                // ID: 4. Sakelar Bit-Perfect (bypass EQ & kunci sample rate asli) | EN: 4. Bit-Perfect toggle (bypass EQ & lock native sample rate)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -430,7 +456,7 @@ fun SoundSettingsHubDialog(
                     )
                 }
 
-                // 5. Resampler
+                // ID: 5. Pemilih chip sample rate Resampler | EN: 5. Resampler target sample-rate chip selector
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Resampler", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Row(
@@ -453,7 +479,7 @@ fun SoundSettingsHubDialog(
                     }
                 }
 
-                // 6. Replay Gain (RG)
+                // ID: 6. Pemilih mode normalisasi ReplayGain (Mati / Track / Album) | EN: 6. ReplayGain loudness normalization mode (Off / Track / Album)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Replay Gain (RG)", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -482,7 +508,7 @@ fun SoundSettingsHubDialog(
                     }
                 }
 
-                // 7. Fokus Suara (Audio Focus)
+                // ID: 7. Pemilih kebijakan Fokus Suara (Jeda / Ducking / Abaikan) | EN: 7. Audio Focus policy selector (Pause / Duck / Ignore)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("Fokus Suara", "Audio Focus"), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Row(
@@ -510,7 +536,7 @@ fun SoundSettingsHubDialog(
                     }
                 }
 
-                // 8. Pudarsilang, Pudar, dan Tanpa Celah
+                // ID: 8. Slider Pudarsilang (0..12s) dan sakelar Micro Fade-In anti-pop | EN: 8. Crossfade slider (0..12s) and anti-pop Micro Fade-In switch
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "${tr("Pudarsilang (Crossfade)", "Crossfade")}: ${userData.crossfadeSecs.roundToInt()}s",
@@ -552,6 +578,10 @@ fun SoundSettingsHubDialog(
     )
 }
 
+/**
+ * [ID] Baris kartu navigasi internal di dalam [SoundSettingsHubDialog] dengan ikon, judul, subjudul, dan chevron.
+ * [EN] Internal navigation row card inside [SoundSettingsHubDialog] displaying an icon, title, subtitle, and chevron.
+ */
 @Composable
 private fun SoundHubNavRow(
     title: String,
@@ -585,6 +615,10 @@ private fun SoundHubNavRow(
     }
 }
 
+/**
+ * [ID] Memformat frekuensi sampel dalam Hertz ([hz]) menjadi string kHz ringkas (mis. `"48 kHz"` atau `"44.1 kHz"`).
+ * [EN] Formats a sample rate in Hertz ([hz]) into a compact kHz string (e.g., `"48 kHz"` or `"44.1 kHz"`).
+ */
 private fun formatKhz(hz: Int): String {
     return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000f)
 }

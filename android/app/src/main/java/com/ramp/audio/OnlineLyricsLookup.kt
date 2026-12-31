@@ -12,6 +12,16 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 
+/**
+ * [ID] Kandidat hasil pencarian lirik daring dari layanan LRCLIB.
+ * [EN] Online lyrics search candidate returned by LRCLIB.
+ *
+ * @property trackName [ID] Judul lagu. / [EN] Track title.
+ * @property artistName [ID] Nama artis. / [EN] Artist name.
+ * @property albumName [ID] Nama album (opsional). / [EN] Album name (optional).
+ * @property isSynced [ID] `true` jika lirik memiliki timestamp LRC. / [EN] `true` if timestamped synced LRC.
+ * @property rawLrc [ID] Konten mentah lirik (LRC/plain text). / [EN] Raw lyrics content (LRC or plain text).
+ */
 data class OnlineLrcCandidate(
     val trackName: String,
     val artistName: String,
@@ -20,8 +30,16 @@ data class OnlineLrcCandidate(
     val rawLrc: String
 )
 
+/**
+ * [ID] Pengelola pencarian lirik daring (LRCLIB) beserta cache `.lrc` lokal di internal storage.
+ * [EN] Manages online lyrics lookup (LRCLIB) and local `.lrc` disk caching in internal storage.
+ */
 object OnlineLyricsLookup {
 
+    /**
+     * [ID] Menghasilkan berkas cache `.lrc` untuk [trackUri] memakai 24 karakter hex SHA-256 agar nama berkas aman.
+     * [EN] Resolves the `.lrc` cache file for [trackUri] using a 24-char SHA-256 hex digest for filesystem safety.
+     */
     private fun cacheFileFor(context: Context, trackUri: String): File {
         val dir = File(context.filesDir, "lyrics_cache")
         if (!dir.exists()) dir.mkdirs()
@@ -32,6 +50,10 @@ object OnlineLyricsLookup {
         return File(dir, "$digest.lrc")
     }
 
+    /**
+     * [ID] Memuat dan mem-parse lirik dari cache lokal untuk [trackUri], atau `null` bila belum ada/kosong.
+     * [EN] Loads and parses locally cached lyrics for [trackUri], returning `null` if absent or blank.
+     */
     suspend fun loadCachedLyrics(context: Context, trackUri: String): LyricsData? =
         withContext(Dispatchers.IO) {
             val file = cacheFileFor(context, trackUri)
@@ -44,6 +66,10 @@ object OnlineLyricsLookup {
             }
         }
 
+    /**
+     * [ID] Menyimpan teks lirik mentah [rawLrc] ke cache lokal lalu mem-parse-nya menjadi [LyricsData].
+     * [EN] Persists [rawLrc] to the local cache and returns the parsed [LyricsData].
+     */
     suspend fun saveCachedLyrics(context: Context, trackUri: String, rawLrc: String): LyricsData =
         withContext(Dispatchers.IO) {
             try {
@@ -53,11 +79,18 @@ object OnlineLyricsLookup {
             parseLyricsText(rawLrc, "LRCLIB")
         }
 
+    /**
+     * [ID] Mencari kandidat lirik melalui API publik LRCLIB (`https://lrclib.net/api/search`) dengan prioritas lirik tersinkronisasi.
+     * [EN] Queries the public LRCLIB search API (`https://lrclib.net/api/search`), prioritizing synced lyrics over plain text.
+     *
+     * @param query [ID] Kata kunci pencarian (judul/artis). / [EN] Search query (title/artist).
+     */
     suspend fun searchLrclib(query: String): Result<List<OnlineLrcCandidate>> =
         withContext(Dispatchers.IO) {
             val q = query.trim()
             if (q.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty query"))
             try {
+                // ID: Permintaan HTTP GET ke LRCLIB dengan timeout & User-Agent | EN: HTTP GET request to LRCLIB with timeouts and User-Agent
                 val encoded = URLEncoder.encode(q, "UTF-8")
                 val url = URL("https://lrclib.net/api/search?q=$encoded")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -74,6 +107,7 @@ object OnlineLyricsLookup {
                 val out = mutableListOf<OnlineLrcCandidate>()
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    // ID: Utamakan syncedLyrics, fallback ke plainLyrics, lewati bila kosong | EN: Prefer syncedLyrics, fall back to plainLyrics, skip if neither exists
                     val synced = obj.optString("syncedLyrics", "").takeIf { it.isNotBlank() && it != "null" }
                     val plain = obj.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" }
                     val best = synced ?: plain ?: continue
@@ -87,6 +121,7 @@ object OnlineLyricsLookup {
                         )
                     )
                 }
+                // ID: Urutkan lirik tersinkronisasi di bagian atas | EN: Sort synced lyrics candidates first
                 out.sortByDescending { it.isSynced }
                 Result.success(out)
             } catch (e: Exception) {

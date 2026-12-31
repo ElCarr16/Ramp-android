@@ -9,10 +9,21 @@ import uniffi.ramp_core.QualityTier
 import uniffi.ramp_core.TrackMetadata
 import java.io.File
 
+/**
+ * [ID] Penyimpanan cache disk lokal untuk daftar metadata pustaka lagu ([TrackMetadata]) agar startup instan dan mendukung scan inkremental.
+ * [EN] Local disk cache for music library metadata ([TrackMetadata]) enabling instant startup and incremental scanning.
+ */
 object LibraryCache {
 
+    // ID: Nama berkas JSON cache di internal storage | EN: Cache JSON filename in internal storage
     private const val CACHE_FILE_NAME = "library_cache.json"
 
+    /**
+     * [ID] Memuat daftar [TrackMetadata] dari `library_cache.json`; mengembalikan list kosong jika belum ada atau rusak.
+     * [EN] Loads cached [TrackMetadata] entries from `library_cache.json`; returns an empty list if missing or corrupted.
+     *
+     * @param context [ID] Konteks Android untuk akses `filesDir`. / [EN] Android context for `filesDir` access.
+     */
     suspend fun load(context: Context): List<TrackMetadata> = withContext(Dispatchers.IO) {
         val file = File(context.filesDir, CACHE_FILE_NAME)
         if (!file.exists()) return@withContext emptyList()
@@ -23,10 +34,12 @@ object LibraryCache {
             val list = ArrayList<TrackMetadata>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                // ID: Parsing aman QualityTier dengan fallback STANDARD | EN: Safe QualityTier enum parsing with STANDARD fallback
                 val tierName = obj.optString("qualityTier", "STANDARD")
                 val tier = runCatching { QualityTier.valueOf(tierName) }
                     .getOrDefault(QualityTier.STANDARD)
 
+                // ID: Rekonstruksi TrackMetadata termasuk konversi tipe unsigned & field nullable | EN: Reconstruct TrackMetadata including unsigned conversions and nullable fields
                 list.add(
                     TrackMetadata(
                         uri = obj.getString("uri"),
@@ -53,13 +66,22 @@ object LibraryCache {
             }
             list
         } catch (_: Exception) {
+            // ID: Fallback list kosong jika JSON korup agar rescan berjalan bersih | EN: Return empty list on corrupt JSON so a clean rescan runs
             emptyList()
         }
     }
 
+    /**
+     * [ID] Menyimpan daftar [TrackMetadata] ke `library_cache.json` secara asinkron di `Dispatchers.IO`.
+     * [EN] Serializes and writes [TrackMetadata] entries to `library_cache.json` on `Dispatchers.IO`.
+     *
+     * @param context [ID] Konteks Android untuk akses `filesDir`. / [EN] Android context for `filesDir` access.
+     * @param tracks [ID] Daftar metadata lagu yang akan disimpan. / [EN] List of track metadata to persist.
+     */
     suspend fun save(context: Context, tracks: List<TrackMetadata>) = withContext(Dispatchers.IO) {
         try {
             val arr = JSONArray()
+            // ID: Serialisasi tiap field metadata (nilai unsigned ke Int/Long) | EN: Serialize each metadata field (unsigned values mapped to Int/Long)
             tracks.forEach { t ->
                 val obj = JSONObject().apply {
                     put("uri", t.uri)

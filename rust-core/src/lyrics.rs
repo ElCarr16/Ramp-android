@@ -1,12 +1,23 @@
+//! [ID] Modul parsing lirik (LRC, Enhanced LRC, teks polos), ekstraksi lirik tersemat via `lofty`, serta transliterasi offline bahasa Jepang ke Romaji menggunakan `lindera` (IPADIC) dan `wana_kana`.
+//! [EN] Lyrics parsing (LRC, Enhanced LRC, plain text), embedded lyrics extraction via `lofty`, and offline Japanese-to-Romaji transliteration using `lindera` (IPADIC) and `wana_kana`.
+
 use std::cmp::Ordering;
 use wana_kana::ConvertJapanese;
 
+/// [ID] Representasi satu baris lirik beserta timestamp sinkronisasi opsional.
+/// [EN] Represents a single lyric line with an optional synchronization timestamp.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct LyricLine {
+    /// [ID] Waktu kemunculan baris lirik dalam milidetik (`None` untuk lirik polos).
+    /// [EN] Line display timestamp in milliseconds (`None` for unsynced plain lyrics).
     pub time_ms: Option<u64>,
+    /// [ID] Teks lirik yang telah dibersihkan dari tag timestamp.
+    /// [EN] Lyric text cleaned of timestamp tags.
     pub text: String,
 }
 
+/// [ID] Memeriksa apakah teks mengandung karakter Jepang (Hiragana, Katakana, atau Kanji CJK).
+/// [EN] Checks whether the text contains Japanese characters (Hiragana, Katakana, or CJK Kanji).
 pub fn contains_japanese(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
@@ -16,6 +27,8 @@ pub fn contains_japanese(text: &str) -> bool {
     })
 }
 
+/// [ID] Menginisialisasi dan mengembalikan singleton segmenter morfologi `lindera` dengan kamus IPADIC tersemat.
+/// [EN] Lazily initializes and returns the singleton `lindera` morphological segmenter backed by embedded IPADIC.
 fn jp_segmenter() -> Option<&'static lindera::segmenter::Segmenter> {
     use lindera::dictionary::load_dictionary;
     use lindera::mode::Mode;
@@ -30,6 +43,8 @@ fn jp_segmenter() -> Option<&'static lindera::segmenter::Segmenter> {
     .as_ref()
 }
 
+/// [ID] Mengonversi bacaan Katakana ke Romaji alami dengan memperpanjang vokal sebelumnya pada tanda `ー`/`-`.
+/// [EN] Converts Katakana readings to natural lowercase Romaji, elongating the preceding vowel for `ー`/`-`.
 fn katakana_to_natural_romaji(katakana: &str) -> String {
     let hira = katakana.to_hiragana();
     let raw = hira.to_romaji();
@@ -53,7 +68,8 @@ fn katakana_to_natural_romaji(katakana: &str) -> String {
     out
 }
 
-/// Offline Japanese (Kanji + Hiragana + Katakana) -> Romaji converter using IPADIC + wana_kana.
+/// [ID] Konverter offline bahasa Jepang (Kanji + Hiragana + Katakana) ke Romaji menggunakan IPADIC (`lindera`) dan `wana_kana`.
+/// [EN] Offline Japanese (Kanji + Hiragana + Katakana) to Romaji converter using IPADIC (`lindera`) and `wana_kana`.
 #[uniffi::export]
 pub fn kana_to_romaji(text: String) -> Option<String> {
     use std::borrow::Cow;
@@ -62,6 +78,7 @@ pub fn kana_to_romaji(text: String) -> Option<String> {
         return None;
     }
 
+    // ID: Fallback langsung ke wana_kana bila kamus/segmenter lindera gagal dimuat. | EN: Fall back directly to wana_kana if the lindera segmenter fails to load.
     let Some(seg) = jp_segmenter() else {
         return Some(trimmed.to_romaji().to_lowercase());
     };
@@ -81,6 +98,7 @@ pub fn kana_to_romaji(text: String) -> Option<String> {
         let pos = details.first().copied().unwrap_or("");
         let sub_pos = details.get(1).copied().unwrap_or("");
 
+        // ID: Tangani pelafalan partikel ("は"->"wa", "へ"->"e"), lalu gunakan kolom bacaan Katakana IPADIC (indeks 7). | EN: Handle grammatical particle readings ("は"->"wa", "へ"->"e"), then use IPADIC Katakana reading (index 7).
         let piece = if pos == "助詞" && surface == "は" {
             "wa".to_string()
         } else if pos == "助詞" && surface == "へ" {
@@ -93,6 +111,7 @@ pub fn kana_to_romaji(text: String) -> Option<String> {
             surface.clone()
         };
 
+        // ID: Atur spasi antar token berdasarkan tanda baca dan kelas morfologi (aux/suffix/て/で menempel). | EN: Control word spacing using punctuation and morphological POS rules (aux/suffix/て/で attach to previous token).
         let is_close_punct = matches!(
             piece.as_str(),
             "," | "." | "!" | "?" | "。" | "、" | ")" | "]" | "」" | "』" | ":" | ";" | "~" | "…"
@@ -116,19 +135,30 @@ pub fn kana_to_romaji(text: String) -> Option<String> {
     }
 }
 
+/// [ID] Struktur hasil lirik lengkap yang dikembalikan ke UI Android.
+/// [EN] Complete parsed lyrics structure returned to the Android UI.
 #[derive(Debug, Clone, Default, uniffi::Record)]
 pub struct LyricsData {
+    /// [ID] Daftar baris lirik (terurut kronologis apabila `is_synced == true`).
+    /// [EN] List of lyric lines (chronologically sorted when `is_synced == true`).
     pub lines: Vec<LyricLine>,
+    /// [ID] Menandakan apakah lirik memiliki timestamp sinkronisasi.
+    /// [EN] Indicates whether the lyrics contain synchronization timestamps.
     pub is_synced: bool,
+    /// [ID] Label sumber lirik (mis. `"Embedded Tag (Synced)"`).
+    /// [EN] Human-readable lyrics source label (e.g. `"Embedded Tag (Synced)"`).
     pub source_label: String,
 }
 
+/// [ID] Mem-parsing teks lirik mentah (LRC tersinkronisasi, Enhanced LRC, atau teks polos) termasuk multi-timestamp, `[offset:ms]`, dan pembersihan BOM.
+/// [EN] Parses raw lyrics text (synced LRC, Enhanced LRC, or plain text), supporting multi-timestamps, `[offset:ms]`, and UTF-8 BOM stripping.
 #[uniffi::export]
 pub fn parse_lyrics_text(raw: String, source: String) -> LyricsData {
     let mut synced_lines: Vec<LyricLine> = Vec::new();
     let mut plain_lines: Vec<LyricLine> = Vec::new();
     let mut offset_sec: f32 = 0.0;
 
+    // ID: Bersihkan UTF-8 BOM di awal file bila ada. | EN: Strip leading UTF-8 BOM if present.
     let cleaned_raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
 
     for raw_line in cleaned_raw.lines() {
@@ -137,6 +167,7 @@ pub fn parse_lyrics_text(raw: String, source: String) -> LyricsData {
             continue;
         }
 
+        // ID: Ekstrak seluruh tag `[...]` di awal baris (timestamp LRC atau directive `[offset:]`). | EN: Extract all leading `[...]` tags (LRC timestamps or `[offset:]` directives).
         let mut rest = trimmed;
         let mut timestamps = Vec::new();
         while rest.starts_with('[') {
@@ -167,12 +198,14 @@ pub fn parse_lyrics_text(raw: String, source: String) -> LyricsData {
             }
         }
 
+        // ID: Hapus timestamp inline `<mm:ss.xx>` dan pisahkan baris tersinkronisasi vs polos. | EN: Strip inline `<mm:ss.xx>` timestamps and collect synced vs plain lines.
         let clean_text = strip_inline_timestamps(rest.trim());
         if !timestamps.is_empty() {
             for t in timestamps {
                 let adjusted = (t - offset_sec).max(0.0);
                 synced_lines.push(LyricLine {
                     time_ms: Some((adjusted * 1000.0).round() as u64),
+                    // ID: Baris ber-timestamp kosong direpresentasikan sebagai jeda instrumental. | EN: Empty timestamped lines are rendered as an instrumental break marker.
                     text: if clean_text.is_empty() {
                         "• • •".to_string()
                     } else {
@@ -188,6 +221,7 @@ pub fn parse_lyrics_text(raw: String, source: String) -> LyricsData {
         }
     }
 
+    // ID: Prioritaskan lirik tersinkronisasi bila minimal satu baris ber-timestamp ditemukan. | EN: Prefer synced lyrics if at least one timestamped line was parsed.
     if !synced_lines.is_empty() {
         synced_lines.sort_by(|a, b| {
             a.time_ms
@@ -209,6 +243,8 @@ pub fn parse_lyrics_text(raw: String, source: String) -> LyricsData {
     }
 }
 
+/// [ID] Mengekstrak lirik tersemat pada tag file audio dari detached Android `fd`, memprioritaskan lirik tersinkronisasi dibanding teks polos.
+/// [EN] Extracts embedded lyrics from audio file tags via a detached Android `fd`, prioritizing synced lyrics over plain text.
 #[uniffi::export]
 pub fn extract_embedded_lyrics_from_fd(fd: i32, file_name: String) -> LyricsData {
     #[cfg(unix)]
@@ -227,6 +263,7 @@ pub fn extract_embedded_lyrics_from_fd(fd: i32, file_name: String) -> LyricsData
         let mut file = unsafe { File::from_raw_fd(fd) };
         let _ = file.seek(SeekFrom::Start(0));
 
+        // ID: Deteksi tipe file via magic bytes atau fallback ekstensi file. | EN: Probe container format via magic bytes or file extension fallback.
         let ext = Path::new(&file_name)
             .extension()
             .and_then(|e| e.to_str())
@@ -257,6 +294,7 @@ pub fn extract_embedded_lyrics_from_fd(fd: i32, file_name: String) -> LyricsData
             return LyricsData::default();
         };
 
+        // ID: Telusuri semua tag; segera kembalikan lirik tersinkronisasi atau simpan kandidat teks polos terbaik. | EN: Scan all tags; return immediately on synced lyrics or keep the best plain-text fallback.
         let mut best_plain: Option<LyricsData> = None;
         for tag in tagged.tags() {
             if let Some(text) = tag.get_string(&ItemKey::Lyrics) {
@@ -300,6 +338,8 @@ pub fn extract_embedded_lyrics_from_fd(fd: i32, file_name: String) -> LyricsData
     }
 }
 
+/// [ID] Menghapus token timestamp inline Enhanced LRC (`<mm:ss.xx>`) sambil mempertahankan tag `<...>` non-timestamp.
+/// [EN] Strips Enhanced LRC inline timestamp tokens (`<mm:ss.xx>`) while preserving non-timestamp `<...>` text.
 fn strip_inline_timestamps(s: &str) -> String {
     if !s.contains('<') {
         return s.to_string();
@@ -317,6 +357,7 @@ fn strip_inline_timestamps(s: &str) -> String {
                 }
                 buf.push(inner);
             }
+            // ID: Pertahankan isi asli bila kurung tidak tertutup atau bukan timestamp LRC valid. | EN: Preserve original text if unclosed or not a valid LRC timestamp.
             if !closed || parse_lrc_timestamp(&buf).is_none() {
                 out.push('<');
                 out.push_str(&buf);
@@ -331,6 +372,8 @@ fn strip_inline_timestamps(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// [ID] Mem-parsing string timestamp LRC (`mm:ss.xx`, `mm:ss,xx`, atau `mm:ss:xx`/`mm:ss:xxx`) ke satuan detik `f32`.
+/// [EN] Parses an LRC timestamp string (`mm:ss.xx`, `mm:ss,xx`, or `mm:ss:xx`/`mm:ss:xxx`) into seconds (`f32`).
 fn parse_lrc_timestamp(tag: &str) -> Option<f32> {
     let parts: Vec<&str> = tag.split(':').collect();
     match parts.len() {

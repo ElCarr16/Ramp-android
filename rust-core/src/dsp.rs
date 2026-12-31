@@ -1,15 +1,30 @@
+//! [ID] Modul pemrosesan sinyal digital (DSP) real-time: EQ grafis 10-band, bass/treble shelf, ReplayGain, Mid-Side width, headphone crossfeed, soft-limiter, parser AutoEq, dan kurva EQ analitis.
+//! [EN] Real-time DSP module: 10-band graphic EQ, bass/treble shelves, ReplayGain, Mid-Side width, headphone crossfeed, soft-limiter, AutoEq parser, and analytical EQ curve.
+
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// [ID] Jumlah band pada equalizer grafis.
+/// [EN] Number of bands in the graphic equalizer.
 pub const EQ_BANDS: usize = 10;
+/// [ID] Frekuensi pusat (Hz) untuk masing-masing dari 10 band equalizer.
+/// [EN] Center frequencies (Hz) for each of the 10 equalizer bands.
 pub const EQ_FREQS: [f32; EQ_BANDS] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
+/// [ID] Batas minimum gain EQ/preamp/tone dalam desibel (dB).
+/// [EN] Minimum EQ/preamp/tone gain bound in decibels (dB).
 pub const EQ_MIN_DB: f32 = -12.0;
+/// [ID] Batas maksimum gain EQ/preamp/tone dalam desibel (dB).
+/// [EN] Maximum EQ/preamp/tone gain bound in decibels (dB).
 pub const EQ_MAX_DB: f32 = 12.0;
+/// [ID] Faktor kualitas (Q) default untuk filter biquad peaking (~1 oktaf).
+/// [EN] Default quality factor (Q) for peaking biquad filters (~1 octave).
 const EQ_Q: f32 = 1.414;
 
+/// [ID] Preset equalizer bawaan yang dapat dipilih pengguna.
+/// [EN] Built-in equalizer presets selectable by the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum EqPreset {
     Flat,
@@ -25,6 +40,8 @@ pub enum EqPreset {
 }
 
 impl EqPreset {
+    /// [ID] Mengembalikan array gain 10-band (dB) untuk preset ini.
+    /// [EN] Returns the 10-band gain array (dB) for this preset.
     pub fn gains(&self) -> [f32; EQ_BANDS] {
         match self {
             EqPreset::Flat => [0.0; EQ_BANDS],
@@ -41,31 +58,69 @@ impl EqPreset {
     }
 }
 
+/// [ID] Mode normalisasi loudness ReplayGain.
+/// [EN] ReplayGain loudness normalization mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ReplayGainMode {
+    /// [ID] Nonaktifkan ReplayGain.
+    /// [EN] Disable ReplayGain.
     Off,
+    /// [ID] Gunakan gain per-track (`REPLAYGAIN_TRACK_GAIN`).
+    /// [EN] Apply per-track gain (`REPLAYGAIN_TRACK_GAIN`).
     Track,
+    /// [ID] Gunakan gain per-album (`REPLAYGAIN_ALBUM_GAIN`) dengan fallback ke track gain.
+    /// [EN] Apply per-album gain (`REPLAYGAIN_ALBUM_GAIN`) falling back to track gain.
     Album,
 }
 
+/// [ID] Konfigurasi DSP lengkap yang disinkronkan antara Kotlin dan Rust Core.
+/// [EN] Complete DSP settings synchronized between Kotlin and Rust Core.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DspSettings {
+    /// [ID] Mengaktifkan atau menonaktifkan blok EQ, preamp, dan bass/treble shelf.
+    /// [EN] Enables or bypasses the EQ, preamp, and bass/treble shelf stage.
     pub enabled: bool,
+    /// [ID] Preset EQ yang sedang aktif.
+    /// [EN] Currently active EQ preset.
     pub preset: EqPreset,
+    /// [ID] Nilai gain (dB) untuk masing-masing 10 band equalizer.
+    /// [EN] Gain values (dB) for each of the 10 equalizer bands.
     pub bands_db: Vec<f32>,
+    /// [ID] Gain preamp global (dB) sebelum filter EQ.
+    /// [EN] Global preamp gain (dB) applied before EQ filters.
     pub preamp_db: f32,
+    /// [ID] Keseimbangan stereo (`-1.0` = penuh kiri, `0.0` = tengah, `+1.0` = penuh kanan).
+    /// [EN] Stereo balance (`-1.0` = full left, `0.0` = center, `+1.0` = full right).
     pub balance: f32,
+    /// [ID] Gain filter low-shelf bass pada 100 Hz (dB).
+    /// [EN] Bass low-shelf filter gain at 100 Hz (dB).
     pub bass_db: f32,
+    /// [ID] Gain filter high-shelf treble pada 8000 Hz (dB).
+    /// [EN] Treble high-shelf filter gain at 8000 Hz (dB).
     pub treble_db: f32,
+    /// [ID] Faktor lebar panggung stereo Mid-Side (`0.0` = mono, `1.0` = normal, `2.0` = ekstra lebar).
+    /// [EN] Mid-Side stereo width factor (`0.0` = mono, `1.0` = normal, `2.0` = extra wide).
     pub stereo_width: f32,
+    /// [ID] Intensitas headphone crossfeed (`0.0` = mati, `1.0` = maksimum).
+    /// [EN] Headphone crossfeed intensity (`0.0` = off, `1.0` = maximum).
     pub crossfeed: f32,
+    /// [ID] Mode ReplayGain yang dipilih.
+    /// [EN] Selected ReplayGain mode.
     pub replay_gain: ReplayGainMode,
+    /// [ID] Pengali volume perangkat lunak linear (`0.0..=1.5`).
+    /// [EN] Linear software volume multiplier (`0.0..=1.5`).
     pub software_volume: f32,
 }
 
+/// [ID] Hasil parsing profil AutoEq yang telah dipetakan ke 10 band equalizer RAMP.
+/// [EN] Parsed AutoEq profile mapped onto RAMP's 10 equalizer bands.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AutoEqProfile {
+    /// [ID] Nilai preamp opsional dari profil AutoEq (dB).
+    /// [EN] Optional preamp value from the AutoEq profile (dB).
     pub preamp_db: Option<f32>,
+    /// [ID] Array gain 10-band hasil interpolasi/evaluasi (dB).
+    /// [EN] Interpolated/evaluated 10-band gain array (dB).
     pub bands_db: Vec<f32>,
 }
 
@@ -87,13 +142,23 @@ impl Default for DspSettings {
     }
 }
 
+/// [ID] State DSP bersama lintas thread dengan penghitung revisi atomik untuk sinkronisasi cepat.
+/// [EN] Cross-thread shared DSP state with an atomic revision counter for fast synchronization.
 struct SharedDspState {
     settings: Mutex<DspSettings>,
+    /// [ID] Dinaikkan setiap kali pengaturan atau ReplayGain berubah agar `DspProcessor` tahu kapan harus sinkronisasi.
+    /// [EN] Incremented on every settings or ReplayGain update to notify `DspProcessor` to resync.
     revision: AtomicU64,
+    /// [ID] Nilai `f32` ReplayGain track aktif yang disimpan sebagai bit `u32` atomik.
+    /// [EN] Active track ReplayGain `f32` stored atomically as `u32` bits.
     track_rg_bits: AtomicU32,
+    /// [ID] Nilai `f32` ReplayGain album aktif yang disimpan sebagai bit `u32` atomik.
+    /// [EN] Active album ReplayGain `f32` stored atomically as `u32` bits.
     album_rg_bits: AtomicU32,
 }
 
+/// [ID] Mengembalikan referensi singleton ke state DSP global.
+/// [EN] Returns a singleton reference to the global DSP state.
 fn global_dsp_state() -> &'static Arc<SharedDspState> {
     static STATE: OnceLock<Arc<SharedDspState>> = OnceLock::new();
     STATE.get_or_init(|| {
@@ -106,6 +171,8 @@ fn global_dsp_state() -> &'static Arc<SharedDspState> {
     })
 }
 
+/// [ID] Mengambil salinan konfigurasi DSP yang sedang aktif.
+/// [EN] Retrieves a cloned copy of the currently active DSP settings.
 #[uniffi::export]
 pub fn get_dsp_settings() -> DspSettings {
     global_dsp_state()
@@ -115,6 +182,8 @@ pub fn get_dsp_settings() -> DspSettings {
         .unwrap_or_default()
 }
 
+/// [ID] Memperbarui konfigurasi DSP global setelah menormalisasi panjang band dan membatasi seluruh parameter ke rentang aman.
+/// [EN] Updates global DSP settings after normalizing band count and clamping all parameters to safe bounds.
 #[uniffi::export]
 pub fn update_dsp_settings(mut settings: DspSettings) {
     if settings.bands_db.len() != EQ_BANDS {
@@ -134,10 +203,13 @@ pub fn update_dsp_settings(mut settings: DspSettings) {
     let state = global_dsp_state();
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings;
+        // ID: Naikkan revisi dengan ordering Release agar thread audio melihat pembaruan secara konsisten. | EN: Bump revision with Release ordering so the audio thread observes updates consistently.
         state.revision.fetch_add(1, Ordering::Release);
     }
 }
 
+/// [ID] Menetapkan nilai ReplayGain (track dan album, dB) untuk lagu yang sedang diputar.
+/// [EN] Sets the active track and album ReplayGain values (dB) for the currently playing track.
 #[uniffi::export]
 pub fn set_active_track_replay_gain(track_gain_db: Option<f32>, album_gain_db: Option<f32>) {
     let state = global_dsp_state();
@@ -148,18 +220,22 @@ pub fn set_active_track_replay_gain(track_gain_db: Option<f32>, album_gain_db: O
     state.revision.fetch_add(1, Ordering::Release);
 }
 
+/// [ID] Mengembalikan daftar gain 10-band (dB) untuk [`EqPreset`] tertentu.
+/// [EN] Returns the 10-band gain vector (dB) for a given [`EqPreset`].
 #[uniffi::export]
 pub fn get_eq_preset_gains(preset: EqPreset) -> Vec<f32> {
     preset.gains().to_vec()
 }
 
-/// Parses AutoEq `.txt` profiles (`GraphicEQ:` and `Filter N: ON PK Fc ... Gain ... Q ...`).
+/// [ID] Mem-parsing profil AutoEq `.txt` (`GraphicEQ:` atau `Filter N: ON PK Fc ... Gain ... Q ...`) dan memetakannya ke 10 band [`EQ_FREQS`].
+/// [EN] Parses AutoEq `.txt` profiles (`GraphicEQ:` or `Filter N: ON PK Fc ... Gain ... Q ...`) and maps them to the 10 [`EQ_FREQS`] bands.
 #[uniffi::export]
 pub fn parse_autoeq_txt(content: String) -> Option<AutoEqProfile> {
     let mut preamp: Option<f32> = None;
     let mut graphic_pts: Vec<(f32, f32)> = Vec::new();
     let mut parametric_filters: Vec<(f32, f32, f32)> = Vec::new();
 
+    // ID: Tahap 1: Ekstrak directive Preamp, titik GraphicEQ, dan definisi Filter PK. | EN: Stage 1: Extract Preamp directive, GraphicEQ points, and PK Filter definitions.
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -208,6 +284,7 @@ pub fn parse_autoeq_txt(content: String) -> Option<AutoEqProfile> {
         }
     }
 
+    // ID: Tahap 2a: Untuk GraphicEQ, interpolasi linear pada skala log10 frekuensi. | EN: Stage 2a: For GraphicEQ, linearly interpolate in log10-frequency space.
     if !graphic_pts.is_empty() {
         graphic_pts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut bands = vec![0.0_f32; EQ_BANDS];
@@ -239,6 +316,7 @@ pub fn parse_autoeq_txt(content: String) -> Option<AutoEqProfile> {
         });
     }
 
+    // ID: Tahap 2b: Untuk filter parametrik, evaluasi respons magnitudo biquad kumulatif di tiap EQ_FREQS. | EN: Stage 2b: For parametric filters, evaluate cumulative biquad magnitude response at each EQ_FREQS.
     if !parametric_filters.is_empty() {
         let sr = 48_000.0_f32;
         let mut bands = vec![0.0_f32; EQ_BANDS];
@@ -251,6 +329,7 @@ pub fn parse_autoeq_txt(content: String) -> Option<AutoEqProfile> {
             let mut sum_db = 0.0_f32;
             for &(fc, gain, q) in &parametric_filters {
                 let c = BiquadCoeffs::peaking(sr, fc, q, gain);
+                // ID: Evaluasi |H(e^jω)|^2 = |b0 + b1 e^-jω + b2 e^-j2ω|^2 / |1 + a1 e^-jω + a2 e^-j2ω|^2. | EN: Evaluate |H(e^jω)|^2 = |b0 + b1 e^-jω + b2 e^-j2ω|^2 / |1 + a1 e^-jω + a2 e^-j2ω|^2.
                 let nr = c.b0 + c.b1 * cos1 + c.b2 * cos2;
                 let ni = -c.b1 * sin1 - c.b2 * sin2;
                 let dr = 1.0 + c.a1 * cos1 + c.a2 * cos2;
@@ -271,7 +350,8 @@ pub fn parse_autoeq_txt(content: String) -> Option<AutoEqProfile> {
     None
 }
 
-/// Computes analytical magnitude response (dB) across log-spaced frequencies 20 Hz..20 kHz.
+/// [ID] Menghitung kurva respons magnitudo analitis (dB) pada `num_points` frekuensi berjarak logaritmik dari 20 Hz hingga 20 kHz.
+/// [EN] Computes the analytical magnitude response curve (dB) across `num_points` log-spaced frequencies from 20 Hz to 20 kHz.
 #[uniffi::export]
 pub fn compute_eq_curve(sample_rate: u32, num_points: u32) -> Vec<f32> {
     let count = num_points.clamp(16, 256) as usize;
@@ -294,6 +374,7 @@ pub fn compute_eq_curve(sample_rate: u32, num_points: u32) -> Vec<f32> {
         let cos2 = (2.0 * omega).cos();
         let sin2 = (2.0 * omega).sin();
 
+        // ID: Evaluasi magnitudo fungsi transfer biquad 10*log10(|N|^2 / |D|^2). | EN: Evaluate biquad transfer function magnitude 10*log10(|N|^2 / |D|^2).
         let eval_biquad = |c: BiquadCoeffs| -> f32 {
             let nr = c.b0 + c.b1 * cos1 + c.b2 * cos2;
             let ni = -c.b1 * sin1 - c.b2 * sin2;
@@ -304,6 +385,7 @@ pub fn compute_eq_curve(sample_rate: u32, num_points: u32) -> Vec<f32> {
             10.0 * (num_sq / den_sq).max(1e-12).log10()
         };
 
+        // ID: Akumulasi kontribusi dB dari preamp, 10 band peaking EQ, dan low/high shelf. | EN: Sum dB contributions from preamp, 10 peaking EQ bands, and low/high shelves.
         let mut db = cfg.preamp_db;
         for (idx, &gain) in cfg.bands_db.iter().enumerate() {
             if idx < EQ_BANDS && gain.abs() >= 0.02 {
@@ -321,6 +403,8 @@ pub fn compute_eq_curve(sample_rate: u32, num_points: u32) -> Vec<f32> {
     out
 }
 
+/// [ID] Koefisien filter IIR biquad yang sudah dinormalisasi terhadap `a0`.
+/// [EN] Normalized IIR biquad filter coefficients (divided by `a0`).
 #[derive(Clone, Copy)]
 struct BiquadCoeffs {
     b0: f32,
@@ -337,6 +421,8 @@ impl Default for BiquadCoeffs {
 }
 
 impl BiquadCoeffs {
+    /// [ID] Koefisien identitas (bypass tanpa mengubah sinyal).
+    /// [EN] Identity coefficients (unity passthrough without altering the signal).
     const IDENTITY: Self = Self {
         b0: 1.0,
         b1: 0.0,
@@ -345,6 +431,8 @@ impl BiquadCoeffs {
         a2: 0.0,
     };
 
+    /// [ID] Menghitung koefisien filter Peaking EQ berdasarkan rumus Audio EQ Cookbook.
+    /// [EN] Computes Peaking EQ biquad coefficients using the Audio EQ Cookbook formulas.
     fn peaking(sample_rate: f32, freq: f32, q: f32, gain_db: f32) -> Self {
         if gain_db.abs() < 0.02 || freq >= sample_rate * 0.48 {
             return Self::IDENTITY;
@@ -372,6 +460,8 @@ impl BiquadCoeffs {
         }
     }
 
+    /// [ID] Menghitung koefisien filter Low-Shelf untuk penguatan/peredaman bass (slope S = 1.0).
+    /// [EN] Computes Low-Shelf biquad coefficients for bass boost/cut (shelf slope S = 1.0).
     fn low_shelf(freq_hz: f32, sample_rate: f32, gain_db: f32) -> Self {
         if gain_db.abs() < 0.02 {
             return Self::IDENTITY;
@@ -401,6 +491,8 @@ impl BiquadCoeffs {
         }
     }
 
+    /// [ID] Menghitung koefisien filter High-Shelf untuk penguatan/peredaman treble (slope S = 1.0).
+    /// [EN] Computes High-Shelf biquad coefficients for treble boost/cut (shelf slope S = 1.0).
     fn high_shelf(freq_hz: f32, sample_rate: f32, gain_db: f32) -> Self {
         if gain_db.abs() < 0.02 {
             return Self::IDENTITY;
@@ -431,6 +523,8 @@ impl BiquadCoeffs {
     }
 }
 
+/// [ID] Register delay internal filter biquad menggunakan arsitektur Transposed Direct Form II.
+/// [EN] Internal biquad delay registers using Transposed Direct Form II topology.
 #[derive(Clone, Copy, Default)]
 struct BiquadState {
     z1: f32,
@@ -438,6 +532,8 @@ struct BiquadState {
 }
 
 impl BiquadState {
+    /// [ID] Memproses satu sampel `x` melalui biquad; mereset state otomatis bila terdeteksi NaN/Inf.
+    /// [EN] Processes a single sample `x` through the biquad; automatically resets state on NaN/Inf.
     #[inline]
     fn process(&mut self, x: f32, c: &BiquadCoeffs) -> f32 {
         let y = c.b0 * x + self.z1;
@@ -451,12 +547,16 @@ impl BiquadState {
         y
     }
 
+    /// [ID] Mengosongkan register delay filter ke nol.
+    /// [EN] Clears the filter delay registers to zero.
     fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
     }
 }
 
+/// [ID] Soft-limiter berbasis kurva `tanh` di atas ambang `±0.92` untuk mencegah distorsi hard-clipping secara halus.
+/// [EN] `tanh`-based soft-limiter above the `±0.92` knee to smoothly prevent hard-clipping distortion.
 #[inline]
 fn soft_limit(x: f32) -> f32 {
     if x.abs() <= 0.92 {
@@ -468,6 +568,8 @@ fn soft_limit(x: f32) -> f32 {
     }
 }
 
+/// [ID] Mesin pemroses DSP stereo per-instans dekoder dengan caching koefisien dan sinkronisasi berbasis revisi.
+/// [EN] Per-decoder stereo DSP processor with cached coefficients and revision-based synchronization.
 pub struct DspProcessor {
     sample_rate: f32,
     last_revision: u64,
@@ -494,6 +596,8 @@ pub struct DspProcessor {
 }
 
 impl DspProcessor {
+    /// [ID] Membuat instans [`DspProcessor`] baru untuk `sample_rate` tertentu dan langsung menyinkronkan state global.
+    /// [EN] Creates a new [`DspProcessor`] for the given `sample_rate` and immediately syncs with global state.
     pub fn new(sample_rate: u32) -> Self {
         let mut proc = Self {
             sample_rate: sample_rate.max(8_000) as f32,
@@ -523,6 +627,8 @@ impl DspProcessor {
         proc
     }
 
+    /// [ID] Mereset seluruh state delay biquad dan filter low-pass crossfeed untuk menghindari bunyi transien.
+    /// [EN] Resets all biquad delay registers and crossfeed low-pass states to avoid transient clicks.
     pub fn reset_state(&mut self) {
         for s in &mut self.states_l {
             s.reset();
@@ -540,6 +646,8 @@ impl DspProcessor {
         self.xf_lp_r = 0.0;
     }
 
+    /// [ID] Memeriksa revisi DSP global dan menghitung ulang koefisien filter serta flag passthrough hanya jika ada perubahan.
+    /// [EN] Checks the global DSP revision and recomputes filter coefficients and passthrough flag only when changed.
     pub fn sync_if_needed(&mut self) {
         let state = global_dsp_state();
         let rev = state.revision.load(Ordering::Acquire);
@@ -551,6 +659,7 @@ impl DspProcessor {
             self.enabled = cfg.enabled;
             self.preamp_linear = 10.0_f32.powf(cfg.preamp_db / 20.0);
 
+            // ID: Konversi gain ReplayGain aktif (dB) ke faktor pengali linear. | EN: Convert active ReplayGain (dB) to linear gain multiplier.
             let rg_db = match cfg.replay_gain {
                 ReplayGainMode::Off => 0.0,
                 ReplayGainMode::Track => f32::from_bits(state.track_rg_bits.load(Ordering::Acquire)),
@@ -559,6 +668,7 @@ impl DspProcessor {
             self.rg_linear = 10.0_f32.powf(rg_db / 20.0);
             self.software_volume = cfg.software_volume.clamp(0.0, 1.5);
 
+            // ID: Redam kanal berlawanan untuk balance agar tidak terjadi penguatan berlebih. | EN: Attenuate the opposite channel for balance to avoid unintentional boosting.
             self.gain_l = if cfg.balance > 0.0 {
                 (1.0 - cfg.balance).clamp(0.0, 1.0)
             } else {
@@ -575,6 +685,7 @@ impl DspProcessor {
             self.stereo_width = cfg.stereo_width;
             self.crossfeed = cfg.crossfeed;
 
+            // ID: Hitung ulang koefisien 10 band peaking EQ dan filter bass/treble shelf. | EN: Recompute 10-band peaking EQ and bass/treble shelf coefficients.
             let mut any_band = false;
             for i in 0..EQ_BANDS {
                 let db = cfg.bands_db.get(i).copied().unwrap_or(0.0);
@@ -587,6 +698,7 @@ impl DspProcessor {
             self.bass_coeffs = BiquadCoeffs::low_shelf(100.0, self.sample_rate, cfg.bass_db);
             self.treble_coeffs = BiquadCoeffs::high_shelf(8000.0, self.sample_rate, cfg.treble_db);
 
+            // ID: Aktifkan jalur passthrough nol-overhead bila seluruh efek DSP netral. | EN: Enable zero-overhead passthrough when all DSP effects are neutral.
             let eq_needed = cfg.enabled
                 && (any_band
                     || cfg.preamp_db.abs() >= 0.02
@@ -605,6 +717,8 @@ impl DspProcessor {
         }
     }
 
+    /// [ID] Memproses satu frame stereo `(left, right)` melewati rantai ReplayGain -> Preamp/EQ -> Shelf -> Mid-Side Width -> Crossfeed -> Balance/Volume -> Soft Limiter.
+    /// [EN] Processes one stereo frame `(left, right)` through ReplayGain -> Preamp/EQ -> Shelves -> Mid-Side Width -> Crossfeed -> Balance/Volume -> Soft Limiter.
     #[inline]
     pub fn process_stereo_frame(&mut self, left: f32, right: f32) -> (f32, f32) {
         if self.passthrough {
@@ -630,7 +744,7 @@ impl DspProcessor {
             }
         }
 
-        // Spatial: Stereo Width (Mid-Side)
+        // ID: Spasial: pelebaran/penyempitan stereo berbasis dekomposisi Mid-Side. | EN: Spatial: Mid-Side stereo width adjustment.
         if (self.stereo_width - 1.0).abs() >= 0.01 {
             let mid = 0.5 * (l + r);
             let side = 0.5 * (l - r) * self.stereo_width;
@@ -638,7 +752,7 @@ impl DspProcessor {
             r = mid - side;
         }
 
-        // Spatial: Headphone Crossfeed
+        // ID: Spasial: Headphone Crossfeed menggunakan filter low-pass satu kutub (one-pole). | EN: Spatial: Headphone crossfeed using a one-pole low-pass filter.
         if self.crossfeed >= 0.01 {
             self.xf_lp_l += 0.085 * (l - self.xf_lp_l);
             self.xf_lp_r += 0.085 * (r - self.xf_lp_r);
@@ -649,6 +763,7 @@ impl DspProcessor {
             r = nr;
         }
 
+        // ID: Terapkan balance kanal, software volume, dan soft-limiter keluaran. | EN: Apply channel balance, software volume, and output soft-limiter.
         l = soft_limit(l * self.gain_l * self.software_volume);
         r = soft_limit(r * self.gain_r * self.software_volume);
         (l, r)

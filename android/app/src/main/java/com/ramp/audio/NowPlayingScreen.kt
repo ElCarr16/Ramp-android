@@ -181,6 +181,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * [ID] Daftar 5 stage (halaman) pada layar Now Playing: Sampul, Vinyl, Visualizer, Lirik, dan EQ Pro.
+ * [EN] The 5 stages (pages) available inside the Now Playing screen: Cover, Vinyl, Visualizer, Lyrics, and EQ Pro.
+ */
 private enum class NowPlayingTab(val labelId: String, val labelEn: String, val icon: ImageVector) {
     COVER("Sampul", "Cover", Icons.Rounded.Album),
     VINYL("Vinyl", "Vinyl", Icons.Rounded.DiscFull),
@@ -189,8 +193,10 @@ private enum class NowPlayingTab(val labelId: String, val labelEn: String, val i
     EQ("EQ Pro", "EQ Pro", Icons.Rounded.Equalizer)
 }
 
+// ID: Label 10 band frekuensi equalizer grafis (31 Hz hingga 16 kHz) | EN: Frequency labels for the 10-band graphic equalizer (31 Hz to 16 kHz)
 private val EQ_BAND_LABELS = listOf("31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K")
 
+// ID: Daftar preset EQ bawaan Rust beserta label tampilan UI | EN: Built-in Rust EQ presets paired with UI display labels
 private val EQ_PRESETS = listOf(
     EqPreset.FLAT to "Flat",
     EqPreset.HI_RES_BASS to "Hi-Res Bass",
@@ -203,6 +209,14 @@ private val EQ_PRESETS = listOf(
     EqPreset.ELECTRONIC to "Electronic"
 )
 
+/**
+ * [ID] Layar pemutar penuh (Now Playing) dengan latar belakang ambient blur & ekstraksi warna dominan,
+ * 5 stage interaktif (Cover, Vinyl, Visualizer, Lyrics, EQ Pro), navigasi 4 arah responsif potret/lanskap,
+ * gesture drag-to-dismiss, kontrol transport, serta dialog antrean, timer tidur, dan pencarian online.
+ * [EN] Full-screen Now Playing view featuring ambient blurred artwork and dominant color aura,
+ * 5 interactive stages (Cover, Vinyl, Visualizer, Lyrics, EQ Pro), responsive 4-direction navigation for portrait/landscape,
+ * drag-to-dismiss gesture, transport controls, plus queue, sleep timer, and online lookup dialogs.
+ */
 @Composable
 fun NowPlayingScreen(
     track: TrackMetadata,
@@ -264,6 +278,8 @@ fun NowPlayingScreen(
     var npRightDrawerOpen by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
+    // ID: Prioritaskan penutupan drawer navigasi sebelum menutup layar Now Playing saat tombol kembali ditekan
+    // EN: Prioritize closing open navigation drawers before dismissing the Now Playing screen on Back press
     BackHandler {
         when {
             npRightDrawerOpen -> npRightDrawerOpen = false
@@ -272,6 +288,8 @@ fun NowPlayingScreen(
         }
     }
 
+    // ID: Lompat ke halaman stage tertentu saat diminta lewat shortcut eksternal (mis. pintasan EQ)
+    // EN: Jump to a requested stage page when triggered by an external shortcut (e.g., EQ button)
     LaunchedEffect(pageRequestToken) {
         if (pageRequestToken > 0) {
             activeTabIndex = requestedPage.coerceIn(0, tabs.lastIndex)
@@ -292,6 +310,8 @@ fun NowPlayingScreen(
     var showOnlineCoverDialog by remember { mutableStateOf(false) }
     var showOnlineMetadataDialog by remember { mutableStateOf(false) }
 
+    // ID: Launcher SAF untuk memuat file lirik .lrc lokal dan menyimpannya ke cache lirik lagu aktif
+    // EN: SAF launcher to load a local .lrc file and cache it for the current track
     val lrcFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -311,6 +331,8 @@ fun NowPlayingScreen(
         }
     }
 
+    // ID: Muat sampul (kustom/tertanam via Rust FD), ekstrak warna dominan & ambient blur, serta cari lirik berjenjang (cache -> sidecar .lrc -> embedded)
+    // EN: Load artwork (custom/embedded via Rust FD), extract dominant color & ambient blur, and resolve lyrics hierarchically (cache -> sidecar .lrc -> embedded)
     LaunchedEffect(track.uri, coverVersion) {
         withContext(Dispatchers.IO) {
             var extractedDom: Color? = null
@@ -359,6 +381,8 @@ fun NowPlayingScreen(
         }
     }
 
+    // ID: Animasi warna aura latar, offset drag-to-dismiss vertikal, dan efek pegas tombol favorit & play
+    // EN: Animated background aura color, vertical drag-to-dismiss offset, and spring scales for favorite & play buttons
     val animatedAuraColor by animateColorAsState(
         targetValue = dominantColor ?: colors.accent,
         animationSpec = tween(durationMillis = 650),
@@ -383,6 +407,8 @@ fun NowPlayingScreen(
         label = "playScale"
     )
 
+    // ID: Kontainer utama NowPlayingScreen dengan transformasi offset/skala/sudut saat ditarik turun untuk ditutup
+    // EN: Root NowPlayingScreen container applying offset, scale, alpha, and corner radius during pull-down dismiss
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -399,6 +425,8 @@ fun NowPlayingScreen(
     ) {
         RampStyleBackdrop()
 
+        // ID: Lapisan backdrop sampul blur dengan opasitas adaptif sesuai gaya UI aktif
+        // EN: Ambient blurred cover art backdrop layer with adaptive alpha per active UI design style
         Crossfade(
             targetState = blurredBackdrop,
             animationSpec = tween(durationMillis = 550),
@@ -434,6 +462,8 @@ fun NowPlayingScreen(
                 )
         )
 
+        // ID: Orb gradien radial berdasarkan warna dominan sampul & warna aksen sekunder
+        // EN: Radial gradient aura orbs driven by dominant artwork color and secondary theme orb
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
@@ -466,12 +496,18 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 6.dp)
         ) {
+            // ID: Resolusi orientasi dan preferensi navigasi 4 arah khusus layar Now Playing
+            // EN: Resolve orientation and 4-direction navigation layout preference for the Now Playing screen
             val isLandscape = maxWidth > maxHeight
             val isTopNavNp = nowPlayingNavStyle == NavigationStyle.TOP_NAVBAR
             val isBottomNavNp = nowPlayingNavStyle == NavigationStyle.BOTTOM_NAVBAR
             val isLeftSidebarNp = nowPlayingNavStyle == NavigationStyle.LEFT_SIDEBAR
             val isRightSidebarNp = nowPlayingNavStyle == NavigationStyle.RIGHT_SIDEBAR
 
+            /**
+             * [ID] Header ringkas bagian atas: tombol tutup, menu sidebar, pil telemetri kualitas/sample rate/timer tidur, favorit, antrean, dan menu opsi lanjutan.
+             * [EN] Compact top header bar: dismiss button, sidebar menu triggers, quality/sample-rate/sleep-timer pill, favorite, queue, and overflow options menu.
+             */
             @Composable
             fun CompactTopHeader(showLeftMenu: Boolean, showRightMenu: Boolean) {
                 Box(
@@ -646,6 +682,10 @@ fun NowPlayingScreen(
                 }
             }
 
+            /**
+             * [ID] Bar navigasi horizontal 5 stage (Cover, Vinyl, Visualizer, Lyrics, EQ) yang dipakai untuk posisi Top maupun Bottom Navbar.
+             * [EN] Horizontal 5-stage navigation bar (Cover, Vinyl, Visualizer, Lyrics, EQ) shared between Top and Bottom Navbar modes.
+             */
             @Composable
             fun NowPlayingBottomNavBar(compactBar: Boolean) {
                 Box(
@@ -705,6 +745,10 @@ fun NowPlayingScreen(
                 }
             }
 
+            /**
+             * [ID] Daftar stage vertikal untuk mode Left/Right Sidebar (sebagai rail di lanskap atau konten drawer di potret) beserta pintasan Info & Output Audio.
+             * [EN] Vertical stage list for Left/Right Sidebar modes (as a landscape rail or portrait drawer content) with Audio Info & Output shortcuts.
+             */
             @Composable
             fun NowPlayingSidebarList(compactRail: Boolean, onAfterSelect: () -> Unit) {
                 Column(
@@ -777,6 +821,10 @@ fun NowPlayingScreen(
                 }
             }
 
+            /**
+             * [ID] Kontainer transisi beranimasi (`AnimatedContent`) yang beralih antar 5 stage Now Playing sesuai `activeTabIndex`.
+             * [EN] Animated stage switcher (`AnimatedContent`) transitioning between the 5 Now Playing stages based on `activeTabIndex`.
+             */
             @Composable
             fun StagePager(pagerModifier: Modifier) {
                 AnimatedContent(
@@ -900,8 +948,14 @@ fun NowPlayingScreen(
                 }
             }
 
+            /**
+             * [ID] Bagian seekbar bergelombang (`WavySeekBar`), label waktu & telemetri output, serta 5 tombol kontrol transport (Shuffle, Prev, Play/Pause, Next, Repeat).
+             * [EN] Section containing the wavy seekbar (`WavySeekBar`), timestamps & output telemetry, and the 5 transport controls (Shuffle, Prev, Play/Pause, Next, Repeat).
+             */
             @Composable
             fun SeekAndTransportSection(compactControls: Boolean) {
+                // ID: Koleksi positionFlow diisolasi di sini agar pembaruan progress tidak me-recompose seluruh layar
+                // EN: Collecting positionFlow is isolated here so seek progress updates do not recompose the entire screen
                 val positionMs by RampPlaybackService.positionFlow.collectAsState()
                 val safeDuration = durationMs.coerceAtLeast(1L)
                 val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
@@ -1030,6 +1084,8 @@ fun NowPlayingScreen(
                 }
             }
 
+            // ID: Gesture tarik ke bawah pada area header untuk menutup layar (ambang > 220px, selain itu memantul kembali)
+            // EN: Vertical drag-to-dismiss gesture on the header area (dismisses past 220px threshold, springs back otherwise)
             val dragDismissModifier = Modifier.pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onVerticalDrag = { _, dragAmount ->
@@ -1056,6 +1112,8 @@ fun NowPlayingScreen(
                 )
             }
 
+            // ID: Tata letak responsif 2 kolom untuk lanskap vs tumpukan vertikal dengan dukungan 4 arah navigasi untuk potret
+            // EN: Responsive 2-column layout for landscape vs vertical stack with 4-direction navigation support for portrait
             if (isLandscape) {
                 Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (isLeftSidebarNp) {
@@ -1163,6 +1221,10 @@ fun NowPlayingScreen(
                     }
                 }
             } else {
+                /**
+                 * [ID] Kerangka isi utama mode potret: gagang tarik, header atas, nav atas opsional, stage pager, judul lagu, kontrol transport, dan nav bawah opsional.
+                 * [EN] Portrait body skeleton: drag handle, top header, optional top nav, stage pager, track metadata, transport controls, and optional bottom nav.
+                 */
                 @Composable
                 fun PortraitBody() {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -1228,6 +1290,8 @@ fun NowPlayingScreen(
                     }
                 }
 
+                // ID: Bungkus PortraitBody dengan drawer kiri, overlay drawer kanan, atau tampilkan langsung untuk mode Top/Bottom Navbar
+                // EN: Wrap PortraitBody in a left drawer, right overlay drawer, or render directly for Top/Bottom Navbar modes
                 when {
                     isLeftSidebarNp -> {
                         ModalNavigationDrawer(
@@ -1292,6 +1356,8 @@ fun NowPlayingScreen(
         }
     }
 
+    // ID: Dialog modal Now Playing (Antrean, Timer Tidur, Lirik LRCLIB, Cover Online, Metadata Online)
+    // EN: Now Playing modal dialogs (Play Queue, Sleep Timer, LRCLIB Online Lyrics, Online Cover Art, Online Tag Lookup)
     if (showQueueDialog) {
         QueueDialog(
             queue = queue,
@@ -1363,6 +1429,12 @@ fun NowPlayingScreen(
     }
 }
 
+/**
+ * [ID] Stage sampul album interaktif dengan efek skala play/pause, swipe horizontal ganti lagu,
+ * tarik vertikal untuk menutup layar, ketuk ganda kiri/kanan (-10s/+10s), serta kartu spesifikasi teknis & telemetri output.
+ * [EN] Interactive album cover stage featuring play/pause spring scaling, horizontal swipe track skipping,
+ * vertical drag-to-dismiss, left/right double-tap seek (-10s/+10s), and a technical spec & output telemetry card.
+ */
 @Composable
 private fun CoverStage(
     track: TrackMetadata,
@@ -1418,7 +1490,9 @@ private fun CoverStage(
                     }
                     .border(1.dp, colors.border, RoundedCornerShape(if (compact) 18.dp else 24.dp))
                     .pointerInput(Unit) {
-                        var axis = 0 // 0 = undecided, 1 = horizontal skip, 2 = vertical sheet dismiss
+                        // ID: Kunci sumbu gestur: 0 = belum ditentukan, 1 = geser horizontal ganti lagu, 2 = tarik vertikal tutup layar
+                        // EN: Gesture axis lock: 0 = undecided, 1 = horizontal track skip, 2 = vertical sheet dismiss
+                        var axis = 0
                         detectDragGestures(
                             onDragStart = { axis = 0 },
                             onDrag = { change, dragAmount ->
@@ -1461,6 +1535,8 @@ private fun CoverStage(
                             }
                         )
                     }
+                    // ID: Ketuk ganda sisi kiri untuk mundur 10 detik atau sisi kanan untuk maju 10 detik
+                    // EN: Double-tap left half to rewind 10 seconds or right half to seek forward 10 seconds
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onDoubleTap = { offset ->
@@ -1569,6 +1645,12 @@ private fun CoverStage(
     }
 }
 
+/**
+ * [ID] Stage piringan hitam (Vinyl) dengan rotasi mulus tersinkronisasi frame (`withFrameNanos`),
+ * animasi jarum tonearm saat play/pause, ketuk untuk jeda/putar, serta swipe horizontal ganti lagu.
+ * [EN] Turntable Vinyl stage with frame-synced smooth rotation (`withFrameNanos`),
+ * animated tonearm engagement on play/pause, tap-to-toggle playback, and horizontal swipe track skipping.
+ */
 @Composable
 private fun VinylStage(
     coverBitmap: ImageBitmap?,
@@ -1588,7 +1670,8 @@ private fun VinylStage(
         label = "vinylSpinSpeed"
     )
 
-    // Frame-synced delta-time rotation (60/90/120Hz locked with zero recomposition)
+    // ID: Rotasi berbasis delta-time tersinkronisasi frame (60/90/120Hz mulus tanpa memicu recomposition)
+    // EN: Frame-synced delta-time rotation (locked to 60/90/120Hz with zero recomposition overhead)
     LaunchedEffect(isPlaying, spinSpeed > 0.5f) {
         var lastNs = 0L
         while (isActive && (isPlaying || spinSpeed > 0.5f)) {
@@ -1648,6 +1731,7 @@ private fun VinylStage(
                     .graphicsLayer { rotationZ = angleState.floatValue },
                 contentAlignment = Alignment.Center
             ) {
+                // ID: Gambar piringan vinyl gelap beserta alur melingkar dan kilauan cahaya | EN: Render dark vinyl disc with concentric grooves and specular highlight arc
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val r = size.minDimension / 2f
                     drawCircle(color = Color(0xFF121418), radius = r)
@@ -1714,6 +1798,10 @@ private fun VinylStage(
     }
 }
 
+/**
+ * [ID] Sel label-nilai ringkas untuk satu metrik spesifikasi audio (Format, Sample, Depth, Bitrate) pada [CoverStage].
+ * [EN] Compact label-value cell displaying a single audio spec metric (Format, Sample, Depth, Bitrate) in [CoverStage].
+ */
 @Composable
 private fun SpecCell(label: String, value: String) {
     val colors = LocalRampColors.current
@@ -1723,6 +1811,10 @@ private fun SpecCell(label: String, value: String) {
     }
 }
 
+/**
+ * [ID] Indikator 3 titik berdenyut berurutan yang tampil selama jeda intro instrumental sebelum baris lirik tersinkronisasi pertama muncul.
+ * [EN] Sequential 3-dot pulsing indicator shown during an instrumental intro before the first synced lyric timestamp arrives.
+ */
 @Composable
 private fun IntroDotsIndicator(color: Color) {
     val trans = rememberInfiniteTransition(label = "introDots")
@@ -1749,6 +1841,14 @@ private fun IntroDotsIndicator(color: Color) {
     }
 }
 
+/**
+ * [ID] Stage Lirik tersinkronisasi lengkap dengan kontrol Romaji, terjemahan online & mode tampilan, muat `.LRC`/LRCLIB,
+ * pengatur skala font (`A-`/`A+` & gesture pinch-to-zoom 2 jari), pengatur offset sinkronisasi (`±0.5s`),
+ * indikator intro, auto-scroll baris aktif, serta ketuk baris lirik untuk melompat (seek) ke timestamp-nya.
+ * [EN] Synchronized Lyrics stage featuring Romaji toggle, online translation & display mode switch, `.LRC`/LRCLIB loading,
+ * font size scaling (`A-`/`A+` and 2-finger pinch-to-zoom), sync offset controls (`±0.5s`),
+ * intro dots, auto-scrolling active line highlight, and tap-to-seek per timestamped line.
+ */
 @Composable
 private fun LyricsStage(
     lyricsData: LyricsData,
@@ -1773,7 +1873,8 @@ private fun LyricsStage(
     var liveScale by remember(lyricsFontScale) { mutableFloatStateOf(lyricsFontScale.coerceIn(0.7f, 2.0f)) }
     val clampedScale = liveScale.coerceIn(0.7f, 2.0f)
     Column(modifier = Modifier.fillMaxSize()) {
-        // Compact Lyrics Action Chips (zero clipping on narrow phones)
+        // ID: Baris chip aksi lirik ringkas (scrollable horizontal agar tidak terpotong di layar sempit)
+        // EN: Compact horizontal-scrollable lyrics action chips (prevents clipping on narrow screens)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1848,7 +1949,8 @@ private fun LyricsStage(
             }
         }
 
-        // Lyrics offset +/- 0.5s & Font Size A- / A+ bar
+        // ID: Bar kontrol skala huruf (A- / % / A+) dan offset sinkronisasi waktu lirik (-0.5s / Reset / +0.5s)
+        // EN: Font scale controls (A- / % / A+) and lyrics sync offset bar (-0.5s / Reset / +0.5s)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1959,6 +2061,8 @@ private fun LyricsStage(
             return
         }
 
+        // ID: Hitung posisi waktu terkoreksi offset, status intro, dan indeks baris lirik aktif saat ini
+        // EN: Compute offset-adjusted playback position, intro phase state, and currently active lyric line index
         val adjustedPosMs = (positionMs + (lyricsOffsetSecs * 1000f).toLong()).coerceAtLeast(0L)
         val firstTs = remember(lyricsData) { lyricsData.lines.firstOrNull { it.timeMs != null }?.timeMs }
         val inIntro = lyricsData.isSynced && firstTs != null && adjustedPosMs.toULong() + 120u < firstTs
@@ -1986,6 +2090,8 @@ private fun LyricsStage(
             IntroDotsIndicator(color = colors.accent)
         }
 
+        // ID: Deteksi gestur pinch-to-zoom 2 jari untuk mengubah skala huruf lirik secara langsung dan simpan saat jari diangkat
+        // EN: Detect 2-finger pinch-to-zoom gestures to scale lyrics font live and persist once pointers lift
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -2082,6 +2188,14 @@ private fun LyricsStage(
     }
 }
 
+/**
+ * [ID] Stage Equalizer & DSP Pro bergaya Poweramp dengan 2 sub-tab:
+ * (0) Equalizer 10-band grafis dengan kurva respon real-time Rust (`computeEqCurve`), preset, impor AutoEq `.txt`, profil kustom, dan Preamp;
+ * (1) Nada & DSP mencakup Boost Volume, Bass, Treble, Stereo Width, Crossfeed, Balance, Speed, Crossfade, Micro Fade-In, dan ReplayGain.
+ * [EN] Poweramp-style Equalizer & DSP Pro stage split into 2 sub-tabs:
+ * (0) 10-band graphic Equalizer with real-time Rust frequency response curve (`computeEqCurve`), presets, AutoEq `.txt` import, custom profiles, and Preamp;
+ * (1) Tone & DSP covering Boost Volume, Bass, Treble, Stereo Width, Crossfeed, Balance, Speed, Crossfade, Micro Fade-In, and ReplayGain.
+ */
 @Composable
 private fun EqualizerStage(
     sampleRateHz: Int,
@@ -2103,18 +2217,25 @@ private fun EqualizerStage(
     var showSaveProfileDialog by remember { mutableStateOf(false) }
     var profileNameInput by remember { mutableStateOf("") }
     var autoeqMessage by remember { mutableStateOf<String?>(null) }
-    var eqSubTab by remember { mutableIntStateOf(0) } // 0 = Equalizer, 1 = Tone & DSP
+    // ID: Sub-tab aktif EQ Pro: 0 = Equalizer 10-Band, 1 = Nada & DSP | EN: Active EQ Pro sub-tab: 0 = 10-Band Equalizer, 1 = Tone & DSP
+    var eqSubTab by remember { mutableIntStateOf(0) }
 
+    // ID: Hitung kurva respons frekuensi EQ (64 titik) dari Rust DSP pada sample rate aktif | EN: Compute 64-point EQ frequency response curve from Rust DSP at active sample rate
     val curveDb = remember(settings, sampleRateHz) {
         computeEqCurve(sampleRateHz.toUInt(), 64u)
     }
 
+    /**
+     * [ID] Menerapkan pengaturan DSP terbaru ke state lokal, mesin audio native Rust, dan persistensi pengguna.
+     * [EN] Applies updated DSP settings to local state, the native Rust audio engine, and user persistence.
+     */
     fun apply(updated: DspSettings) {
         settings = updated
         updateDspSettings(updated)
         onDspChanged(updated)
     }
 
+    // ID: Launcher SAF untuk mengimpor file profil AutoEq (.txt) dan mem-parsing band/preamp via Rust | EN: SAF launcher to import an AutoEq (.txt) profile and parse bands/preamp via Rust
     val autoeqLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -2179,7 +2300,8 @@ private fun EqualizerStage(
             }
         }
 
-        // Poweramp-style 2-Tab Sub-Switch: Equalizer vs Tone & DSP
+        // ID: Pengalih 2 sub-tab bergaya Poweramp: Equalizer 10-Band vs Nada & DSP
+        // EN: Poweramp-style 2-tab sub-switcher: 10-Band Equalizer vs Tone & DSP
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2278,7 +2400,8 @@ private fun EqualizerStage(
             }
         }
 
-        // Profiles + Import AutoEq (.txt)
+        // ID: Bar aksi profil kustom dan impor profil AutoEq (.txt)
+        // EN: Custom EQ profile chips and AutoEq (.txt) import action bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2543,6 +2666,12 @@ private fun EqualizerStage(
     }
 }
 
+/**
+ * [ID] Fader vertikal interaktif untuk 1 band EQ (-12 dB hingga +12 dB, resolusi 0.5 dB)
+ * dengan dukungan tap, drag vertikal, dan ketuk ganda untuk reset cepat ke 0 dB.
+ * [EN] Interactive vertical fader for a single EQ band (-12 dB to +12 dB in 0.5 dB steps)
+ * supporting tap, vertical drag, and double-tap to quickly reset to 0 dB.
+ */
 @Composable
 private fun VerticalEqBandFader(
     label: String,
@@ -2593,6 +2722,8 @@ private fun VerticalEqBandFader(
                 },
             contentAlignment = Alignment.Center
         ) {
+            // ID: Gambar lintasan fader vertikal, garis tengah 0 dB, segmen boost/cut aktif, dan knob thumb
+            // EN: Render vertical fader track, 0 dB center tick, active boost/cut segment, and thumb knob
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width / 2f
                 val topPad = 8.dp.toPx()
@@ -2601,7 +2732,7 @@ private fun VerticalEqBandFader(
                 val thumbY = topPad + usableH * (1f - norm)
                 val trackW = 4.dp.toPx()
 
-                // Track background
+                // ID: Latar belakang lintasan fader | EN: Fader track background
                 drawLine(
                     color = colors.trackInactive,
                     start = Offset(cx, topPad),
@@ -2609,14 +2740,14 @@ private fun VerticalEqBandFader(
                     strokeWidth = trackW,
                     cap = StrokeCap.Round
                 )
-                // Zero-dB center tick
+                // ID: Penanda titik tengah 0 dB | EN: Zero-dB center tick mark
                 drawLine(
                     color = colors.border,
                     start = Offset(cx - 7.dp.toPx(), midY),
                     end = Offset(cx + 7.dp.toPx(), midY),
                     strokeWidth = 1.dp.toPx()
                 )
-                // Active boost/cut segment from 0 dB
+                // ID: Segmen aktif boost/cut dari garis tengah 0 dB | EN: Active boost/cut segment extending from 0 dB
                 val activeColor = if (enabled) colors.accent else colors.textMuted
                 drawLine(
                     color = activeColor,
@@ -2625,7 +2756,7 @@ private fun VerticalEqBandFader(
                     strokeWidth = trackW,
                     cap = StrokeCap.Round
                 )
-                // Thumb knob
+                // ID: Knob geser fader | EN: Fader thumb knob
                 drawRoundRect(
                     color = Color.White,
                     topLeft = Offset(cx - 9.dp.toPx(), thumbY - 5.dp.toPx()),
@@ -2650,6 +2781,10 @@ private fun VerticalEqBandFader(
     }
 }
 
+/**
+ * [ID] Baris slider parameter DSP standar dengan label kiri, slider di tengah, dan nilai terformat di kanan.
+ * [EN] Standard DSP parameter slider row with left label, center slider, and right-aligned formatted value.
+ */
 @Composable
 private fun DspSliderRow(
     label: String,
@@ -2684,8 +2819,15 @@ private fun DspSliderRow(
     }
 }
 
+/**
+ * [ID] Membuat bitmap latar belakang ambient yang diburamkan dengan mengecilkan gambar ke 48x48 piksel
+ * lalu menerapkan separable box blur (horizontal + vertikal) sebanyak 3 pass secara efisien di CPU.
+ * [EN] Generates a softly blurred ambient backdrop bitmap by downscaling to 48x48 pixels
+ * and applying 3 passes of separable horizontal/vertical box blur efficiently on CPU.
+ */
 private fun createAmbientBlurredBitmap(src: Bitmap): Bitmap? {
     return try {
+        // ID: Kecilkan resolusi ke 48x48 agar 3-pass box blur radius 5 sangat ringan | EN: Downscale to 48x48 so 3-pass radius-5 box blur runs fast
         val w = 48
         val h = 48
         val small = Bitmap.createScaledBitmap(src, w, h, true)
@@ -2735,6 +2877,12 @@ private fun createAmbientBlurredBitmap(src: Bitmap): Bitmap? {
     }
 }
 
+/**
+ * [ID] Mengekstrak warna aksen dominan dari bitmap sampul melalui sampling grid 16x16
+ * dengan menyaring piksel yang terlalu gelap, terlalu putih, atau bersaturasi rendah.
+ * [EN] Extracts a dominant accent color from cover art via 16x16 grid sampling,
+ * filtering out overly dark, near-white, and low-saturation pixels.
+ */
 private fun extractDominantColor(bitmap: Bitmap): Color? {
     val w = bitmap.width
     val h = bitmap.height
@@ -2775,6 +2923,10 @@ private fun extractDominantColor(bitmap: Bitmap): Color? {
     )
 }
 
+/**
+ * [ID] Dialog pencarian sampul album online via iTunes API untuk mengganti artwork lagu secara kustom.
+ * [EN] Online cover art search dialog powered by iTunes API for applying custom artwork to tracks.
+ */
 @Composable
 internal fun OnlineCoverDialog(
     initialQuery: String,
@@ -2850,6 +3002,10 @@ internal fun OnlineCoverDialog(
     )
 }
 
+/**
+ * [ID] Dialog pencarian metadata lagu online via iTunes API untuk memperbarui tag judul, artis, album, genre, dan tahun.
+ * [EN] Online track metadata lookup dialog via iTunes API to override title, artist, album, genre, and release year tags.
+ */
 @Composable
 internal fun OnlineMetadataDialog(
     initialQuery: String,
@@ -2919,6 +3075,10 @@ internal fun OnlineMetadataDialog(
     )
 }
 
+/**
+ * [ID] Dialog antrean putar (Up Next) yang menampilkan daftar lagu antrean aktif dan memungkinkan lompat langsung ke indeks tertentu.
+ * [EN] Play queue (Up Next) dialog listing active queued tracks and allowing direct jump to any index.
+ */
 @Composable
 private fun QueueDialog(
     queue: List<TrackMetadata>,
@@ -2974,6 +3134,10 @@ private fun QueueDialog(
     )
 }
 
+/**
+ * [ID] Dialog pemilih durasi Timer Tidur (Mati, 15m, 30m, 45m, 60m).
+ * [EN] Sleep Timer duration picker dialog (Off, 15m, 30m, 45m, 60m).
+ */
 @Composable
 private fun SleepTimerDialog(
     onDismiss: () -> Unit,
@@ -3018,6 +3182,10 @@ private fun SleepTimerDialog(
     )
 }
 
+/**
+ * [ID] Dialog pencarian lirik tersinkronisasi/polos online melalui layanan LRCLIB.
+ * [EN] Online synced/plain lyrics search dialog querying LRCLIB.
+ */
 @Composable
 private fun OnlineLyricsDialog(
     initialQuery: String,

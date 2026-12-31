@@ -97,6 +97,31 @@ RAMP-ANDROID/
 
 ---
 
+## Tech Stack & Core Dependencies
+
+### Tech Stack
+- **Audio & DSP Core**: Rust (Edition 2024), compiled to native `arm64-v8a` & `x86_64` shared libraries (`libramp_core.so`) via `cargo-ndk`.
+- **FFI Bridge**: Mozilla UniFFI (`0.28`) + JNA for type-safe, zero-boilerplate Rust ↔ Kotlin bindings.
+- **UI & Presentation**: Kotlin + Jetpack Compose (Material 3, custom Canvas 60/120Hz visualizers & 7 design themes).
+- **Audio Output & Media Integration**: Native Android `AudioTrack` (PCM Float 32-bit / PCM 16-bit, up to `384 kHz`), `AudioManager` device routing, `MediaStore` incremental scanner, and `MediaSessionCompat` foreground playback service.
+- **Build System**: Gradle `9.6` / Android Gradle Plugin `9.5` (JDK 17+, Android `minSdk 26` / `targetSdk 36`).
+
+### Rust Core Dependencies (`rust-core/Cargo.toml`)
+- [`symphonia`](https://crates.io/crates/symphonia) `0.5` — Pure-Rust multi-format audio demuxing & decoding (`FLAC`, `ALAC`, `WAV`, `AIFF`, `MP3`, `AAC/MP4`, `OGG/Vorbis`, `MKV`, `PCM`/`ADPCM`)
+- [`lofty`](https://crates.io/crates/lofty) `0.22` — Hi-Res audio metadata, technical audio properties, embedded cover art, and embedded lyrics extraction
+- [`uniffi`](https://crates.io/crates/uniffi) `0.28` — Multi-language FFI bindings generator for Kotlin/Android
+- [`lindera`](https://crates.io/crates/lindera) `7.5.0` *(embedded IPADIC)* & [`wana_kana`](https://crates.io/crates/wana_kana) `5.0.1` — Offline Japanese Kanji/Kana tokenization and Romaji transliteration for lyrics
+- [`serde`](https://crates.io/crates/serde) `1.0` & [`serde_json`](https://crates.io/crates/serde_json) `1.0` — Portable `.ramp.json` playlist serialization & interoperability with RAMP Desktop
+- [`log`](https://crates.io/crates/log) `0.4` & [`android_logger`](https://crates.io/crates/android_logger) `0.14` — Structured logging routed to Android Logcat
+
+### Android / Kotlin Dependencies (`android/app/build.gradle.kts`)
+- **Jetpack Compose BOM** `2025.05.00` (`compose.ui`, `ui-graphics`, `material3`, `material-icons-extended`) — Declarative 60/120Hz UI & vector iconography
+- **AndroidX Core & Activity** (`core-ktx:1.16.0`, `activity-compose:1.10.1`) — Edge-to-edge display, permissions, SAF document pickers & Compose host
+- **AndroidX Media** (`media:1.7.0`) — `MediaSessionCompat`, lock-screen/notification transport controls & headset buttons
+- **JNA for Android** (`net.java.dev.jna:jna:5.16.0@aar`) — Native runtime required by UniFFI Kotlin bindings
+
+---
+
 ## Building from Source
 
 ### Prerequisites

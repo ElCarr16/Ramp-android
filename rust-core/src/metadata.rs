@@ -1,3 +1,6 @@
+//! [ID] Modul ekstraksi metadata audio, cover art tersemat, dan klasifikasi tingkat kualitas audio berbasis `lofty`.
+//! [EN] Audio metadata extraction, embedded cover art retrieval, and quality tier classification module powered by `lofty`.
+
 #[cfg(unix)]
 use lofty::config::ParseOptions;
 #[cfg(unix)]
@@ -11,37 +14,89 @@ use std::io::{BufReader, Read, Seek};
 #[cfg(unix)]
 use std::path::Path;
 
+/// [ID] Tingkat klasifikasi kualitas audio yang diselaraskan dengan aturan RAMP Desktop.
+/// [EN] Audio quality classification tier aligned with RAMP Desktop rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
 pub enum QualityTier {
+    /// [ID] Audio terkompresi standar (lossy bitrate rendah/menengah).
+    /// [EN] Standard compressed audio (low/medium bitrate lossy).
     Standard = 0,
+    /// [ID] Audio lossy berkualitas tinggi (>=256 kbps atau sample rate >=48 kHz).
+    /// [EN] High-quality lossy audio (>=256 kbps or >=48 kHz sample rate).
     HighQuality = 1,
+    /// [ID] Audio lossless kualitas CD (16-bit / 44.1 kHz).
+    /// [EN] CD-quality lossless audio (16-bit / 44.1 kHz).
     Lossless = 2,
+    /// [ID] Audio lossless resolusi tinggi (>44.1 kHz atau kedalaman bit >=24-bit).
+    /// [EN] High-resolution lossless audio (>44.1 kHz or >=24-bit depth).
     HiRes = 3,
 }
 
+/// [ID] Struktur metadata lengkap sebuah track audio yang diekspos ke Kotlin melalui UniFFI.
+/// [EN] Complete track metadata record exported to Kotlin via UniFFI.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TrackMetadata {
+    /// [ID] URI dokumen Android (SAF / MediaStore) milik file audio.
+    /// [EN] Android document URI (SAF / MediaStore) of the audio file.
     pub uri: String,
+    /// [ID] Nama file lengkap beserta ekstensi.
+    /// [EN] Full file name including extension.
     pub file_name: String,
+    /// [ID] Nama folder induk tempat file berada.
+    /// [EN] Parent folder name containing the file.
     pub folder_name: String,
+    /// [ID] Judul lagu (fallback ke nama file tanpa ekstensi jika tag kosong).
+    /// [EN] Track title (falls back to file stem if tag is absent).
     pub title: String,
+    /// [ID] Nama artis.
+    /// [EN] Artist name.
     pub artist: String,
+    /// [ID] Nama album.
+    /// [EN] Album name.
     pub album: String,
+    /// [ID] Genre musik.
+    /// [EN] Music genre.
     pub genre: String,
+    /// [ID] Tahun rilis opsional.
+    /// [EN] Optional release year.
     pub year: Option<u32>,
+    /// [ID] Nomor urut track dalam album.
+    /// [EN] Track number within the album.
     pub track_number: Option<u32>,
+    /// [ID] Durasi audio dalam milidetik.
+    /// [EN] Audio duration in milliseconds.
     pub duration_ms: u64,
+    /// [ID] Label format/ekstensi audio dalam huruf kapital (mis. `"FLAC"`, `"MP3"`).
+    /// [EN] Uppercase audio format/extension label (e.g. `"FLAC"`, `"MP3"`).
     pub format_audio: String,
+    /// [ID] Sample rate stream dalam Hz (mis. `44100`, `96000`).
+    /// [EN] Stream sample rate in Hz (e.g. `44100`, `96000`).
     pub sample_rate: Option<u32>,
+    /// [ID] Kedalaman bit per sampel (mis. `16`, `24`).
+    /// [EN] Bit depth per sample (e.g. `16`, `24`).
     pub bit_depth: Option<u8>,
+    /// [ID] Bitrate audio dalam kbps.
+    /// [EN] Audio bitrate in kbps.
     pub bitrate: Option<u32>,
+    /// [ID] Jumlah kanal audio.
+    /// [EN] Audio channel count.
     pub channels: Option<u8>,
+    /// [ID] Ukuran fisik file dalam byte.
+    /// [EN] Physical file size in bytes.
     pub file_size: u64,
+    /// [ID] Kategori kualitas audio hasil klasifikasi [`classify_quality`].
+    /// [EN] Audio quality category computed by [`classify_quality`].
     pub quality_tier: QualityTier,
+    /// [ID] Nilai tag `REPLAYGAIN_TRACK_GAIN` dalam dB jika tersedia.
+    /// [EN] Parsed `REPLAYGAIN_TRACK_GAIN` tag value in dB, if present.
     pub rg_track_gain_db: Option<f32>,
+    /// [ID] Nilai tag `REPLAYGAIN_ALBUM_GAIN` dalam dB jika tersedia.
+    /// [EN] Parsed `REPLAYGAIN_ALBUM_GAIN` tag value in dB, if present.
     pub rg_album_gain_db: Option<f32>,
 }
 
+/// [ID] Mem-parsing string nilai ReplayGain (mis. `"-6.42 dB"`) menjadi angka `f32` berhingga.
+/// [EN] Parses a ReplayGain string (e.g. `"-6.42 dB"`) into a finite `f32` value.
 #[cfg(unix)]
 fn parse_rg_db(raw: &str) -> Option<f32> {
     let cleaned = raw
@@ -52,7 +107,8 @@ fn parse_rg_db(raw: &str) -> Option<f32> {
     cleaned.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
-/// Classifies audio quality tier using the same rules as RAMP desktop.
+/// [ID] Mengklasifikasikan tingkat kualitas audio ([`QualityTier`]) mengikuti aturan RAMP Desktop.
+/// [EN] Classifies audio quality tier ([`QualityTier`]) using the same rules as RAMP Desktop.
 #[uniffi::export]
 pub fn classify_quality(
     format_audio: &str,
@@ -61,6 +117,7 @@ pub fn classify_quality(
     bitrate: Option<u32>,
 ) -> QualityTier {
     let fmt = format_audio.trim().to_uppercase();
+    // ID: Deteksi format lossless murni serta kontainer M4A/ALAC ber-bitrate tinggi. | EN: Identify pure lossless formats as well as high-bitrate M4A/ALAC containers.
     let is_lossless = matches!(fmt.as_str(), "FLAC" | "WAV" | "AIFF" | "ALAC" | "DSF" | "DFF")
         || (fmt == "M4A" && bit_depth.unwrap_or(0) >= 16 && bitrate.unwrap_or(0) >= 450);
 
@@ -77,6 +134,8 @@ pub fn classify_quality(
     }
 }
 
+/// [ID] Memetakan ekstensi file ke [`lofty::file::FileType`] sebagai fallback saat deteksi magic bytes gagal.
+/// [EN] Maps a file extension to [`lofty::file::FileType`] as a fallback when magic-byte probing fails.
 #[cfg(unix)]
 fn file_type_from_ext(ext: &str) -> Option<FileType> {
     match ext.to_lowercase().as_str() {
@@ -91,6 +150,8 @@ fn file_type_from_ext(ext: &str) -> Option<FileType> {
     }
 }
 
+/// [ID] Mengekstrak [`TrackMetadata`] dari reader generik via `lofty` tanpa memuat cover art agar pemindaian pustaka cepat.
+/// [EN] Extracts [`TrackMetadata`] from a generic reader via `lofty` with cover art skipped for fast library scanning.
 #[cfg(unix)]
 fn extract_from_reader<R: Read + Seek>(
     reader: R,
@@ -130,6 +191,7 @@ fn extract_from_reader<R: Read + Seek>(
     let mut rg_track_gain_db = None;
     let mut rg_album_gain_db = None;
 
+    // ID: Deteksi format file via magic bytes terlebih dahulu, lalu fallback ke ekstensi. | EN: Probe container type via magic bytes first, falling back to file extension.
     let probe = Probe::new(BufReader::new(reader));
     let probed = match probe.guess_file_type() {
         Ok(p) if p.file_type().is_some() => Some(p),
@@ -138,6 +200,7 @@ fn extract_from_reader<R: Read + Seek>(
     };
 
     if let Some(p) = probed {
+        // ID: Lewati parsing cover art agar ekstraksi metadata ringan dan hemat memori. | EN: Skip cover art parsing to keep metadata extraction fast and memory-light.
         let parse_opts = ParseOptions::new().read_cover_art(false);
         if let Ok(tagged_file) = p.options(parse_opts).read() {
             let props = tagged_file.properties();
@@ -147,6 +210,7 @@ fn extract_from_reader<R: Read + Seek>(
             bitrate = props.audio_bitrate().or_else(|| props.overall_bitrate());
             channels = props.channels();
 
+            // ID: Baca tag utama (atau tag pertama yang tersedia) untuk metadata deskriptif. | EN: Read primary tag (or first available tag) for descriptive metadata.
             if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
                 if let Some(t) = tag.title() {
                     if !t.trim().is_empty() {
@@ -171,6 +235,7 @@ fn extract_from_reader<R: Read + Seek>(
                 year = tag.year();
                 track_number = tag.track();
 
+                // ID: Pindai item tag kustom untuk mengekstrak ReplayGain Track & Album. | EN: Scan custom tag items to extract ReplayGain Track & Album gains.
                 for item in tag.items() {
                     if let ItemKey::Unknown(k) = item.key() {
                         let up = k.to_ascii_uppercase();
@@ -214,8 +279,8 @@ fn extract_from_reader<R: Read + Seek>(
     }
 }
 
-/// Extracts audio metadata from a detached Android file descriptor (`ParcelFileDescriptor.detachFd()`).
-/// Rust takes ownership of `fd` and closes it automatically when finished.
+/// [ID] Mengekstrak metadata audio dari detached Android file descriptor (`ParcelFileDescriptor.detachFd()`); Rust mengambil kepemilikan `fd` dan menutupnya otomatis.
+/// [EN] Extracts audio metadata from a detached Android file descriptor (`ParcelFileDescriptor.detachFd()`); Rust takes ownership of `fd` and closes it automatically.
 #[uniffi::export]
 pub fn extract_metadata_from_fd(
     fd: i32,
@@ -237,6 +302,7 @@ pub fn extract_metadata_from_fd(
                 0,
             );
         }
+        // ID: Bungkus raw fd menjadi File, baca ukuran file, lalu kembalikan ke offset 0. | EN: Wrap raw fd into File, read byte size, and rewind to offset 0.
         let mut file = unsafe { File::from_raw_fd(fd) };
         let file_size = file.seek(SeekFrom::End(0)).unwrap_or(0);
         let _ = file.seek(SeekFrom::Start(0));
@@ -270,7 +336,8 @@ pub fn extract_metadata_from_fd(
     }
 }
 
-/// Extracts embedded album cover art bytes from a detached Android file descriptor.
+/// [ID] Mengekstrak byte gambar cover art album yang tersemat di dalam file audio dari detached Android file descriptor (`fd`).
+/// [EN] Extracts embedded album cover art bytes from a detached Android file descriptor (`fd`).
 #[uniffi::export]
 pub fn extract_cover_art_from_fd(fd: i32, file_name: String) -> Option<Vec<u8>> {
     #[cfg(unix)]
@@ -287,6 +354,7 @@ pub fn extract_cover_art_from_fd(fd: i32, file_name: String) -> Option<Vec<u8>> 
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
+        // ID: Deteksi tipe file via magic bytes atau fallback ekstensi, lalu ambil gambar pertama pada tag. | EN: Probe file type via magic bytes or extension fallback, then return the first embedded picture.
         let probe = Probe::new(BufReader::new(file));
         let probed = match probe.guess_file_type() {
             Ok(p) if p.file_type().is_some() => p,

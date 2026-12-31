@@ -105,6 +105,14 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import uniffi.ramp_core.TrackMetadata
 
+/**
+ * [ID] Layar detail playlist yang menampilkan daftar lagu, pencarian dalam playlist, mode multi-pilih
+ * (termasuk seleksi rentang), pengurutan ulang drag-to-reorder multi-item dengan auto-scroll tepi,
+ * bilah aksi mengambang, serta dialog ubah nama, tambah batch, info/tag lagu, dan sampul album.
+ * [EN] Playlist detail screen displaying track list, in-playlist search, multi-select mode
+ * (including range selection), multi-item drag-to-reorder with edge auto-scroll,
+ * floating action bar, and dialogs for rename, batch add, track info/tags, and album art.
+ */
 @Composable
 fun PlaylistDetailView(
     playlist: UserPlaylist,
@@ -134,23 +142,27 @@ fun PlaylistDetailView(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    // ID: Peta lookup cepat URI -> TrackMetadata dan salinan urutan lokal yang dapat diubah saat drag | EN: Fast URI -> TrackMetadata lookup map and local mutable order updated during drag
     val trackMap = remember(allTracks) { allTracks.associateBy { it.uri } }
     var orderedTracks by remember(playlist.id, playlist.trackUris, trackMap) {
         mutableStateOf(playlist.trackUris.mapNotNull { trackMap[it] })
     }
     val latestOrderedTracks by rememberUpdatedState(orderedTracks)
 
+    // ID: State pencarian dan mode multi-pilih per playlist | EN: Per-playlist search and multi-selection state
     var showSearch by remember(playlist.id) { mutableStateOf(false) }
     var searchQuery by remember(playlist.id) { mutableStateOf("") }
     var selectionMode by remember(playlist.id) { mutableStateOf(false) }
     var selectedUris by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
     val latestSelectedUris by rememberUpdatedState(selectedUris)
 
+    // ID: State visibilitas dialog aksi playlist dan metadata lagu | EN: Visibility state for playlist and track metadata action dialogs
     var showRenameDialog by remember { mutableStateOf(false) }
     var showAddBatchDialog by remember { mutableStateOf(false) }
     var showInfoTrack by remember { mutableStateOf<TrackMetadata?>(null) }
     var showCoverTargetTracks by remember { mutableStateOf<List<TrackMetadata>?>(null) }
 
+    // ID: Filter daftar lagu berdasarkan kata kunci judul, artis, atau album | EN: Filter track list by title, artist, or album query
     val displayedTracks = remember(orderedTracks, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) orderedTracks
@@ -166,11 +178,18 @@ fun PlaylistDetailView(
     val density = LocalDensity.current
     val itemSpacingPx = with(density) { 6.dp.toPx() }
 
+    // ID: State engine drag-to-reorder (item aktif, indeks saat ini, offset Y, tinggi item dalam piksel) | EN: Drag-to-reorder engine state (active item key, current index, Y offset, item height in px)
     var draggedKey by remember { mutableStateOf<String?>(null) }
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
     var draggedItemHeightPx by remember { mutableFloatStateOf(160f) }
 
+    /**
+     * [ID] Menukar posisi item yang sedang diseret secara bertahap ketika perpindahan vertikal
+     * melewati ambang 55% dari tinggi item + jarak antar item, disertai umpan balik haptik.
+     * [EN] Incrementally swaps the dragged item position whenever vertical displacement
+     * exceeds 55% of item height + spacing, triggering haptic feedback on each swap.
+     */
     fun performSwapIfNeeded() {
         val stepPx = (draggedItemHeightPx + itemSpacingPx).coerceAtLeast(72f)
         var curIdx = draggedIndex
@@ -201,13 +220,19 @@ fun PlaylistDetailView(
         }
     }
 
+    /**
+     * [ID] Menyelesaikan proses drag, menyatukan seluruh item terpilih pada titik jatuh bila
+     * menyeret bagian dari multi-pilihan, mereset state drag, dan menyimpan urutan baru playlist.
+     * [EN] Finalizes the drag gesture, groups all selected tracks at the drop index when dragging
+     * part of a multi-selection, resets drag state, and persists the updated playlist order.
+     */
     fun finishDrag() {
         val key = draggedKey ?: return
         val dropIdx = draggedIndex
         var finalList = latestOrderedTracks
         val sel = latestSelectedUris
 
-        // If dragging one of multiple selected tracks, group all selected tracks cleanly at the drop spot
+        // ID: Jika menyeret salah satu dari beberapa lagu terpilih, kumpulkan seluruh blok terpilih di posisi jatuh | EN: If dragging one of multiple selected tracks, group all selected tracks cleanly at the drop spot
         if (key in sel && sel.size > 1 && dropIdx in finalList.indices) {
             val selectedBlock = finalList.filter { it.uri in sel }
             val unselectedBefore = finalList.take(dropIdx).count { it.uri !in sel }
@@ -224,7 +249,7 @@ fun PlaylistDetailView(
         onReorderPlaylist(finalList.map { it.uri })
     }
 
-    // Smooth continuous edge auto-scroll while holding a dragged item near top or bottom
+    // ID: Auto-scroll tepi yang halus (~60fps) saat item yang diseret berada dalam zona 64px dari tepi atas/bawah | EN: Smooth continuous edge auto-scroll (~60fps) while holding a dragged item within 64px of top/bottom edges
     LaunchedEffect(draggedKey) {
         val activeKey = draggedKey ?: return@LaunchedEffect
         while (isActive && draggedKey == activeKey) {
@@ -250,6 +275,7 @@ fun PlaylistDetailView(
         }
     }
 
+    // ID: Tombol kembali sistem menutup mode seleksi lebih dulu sebelum keluar dari detail playlist | EN: System back button exits selection mode first before navigating back from playlist detail
     BackHandler {
         if (selectionMode) {
             selectionMode = false
@@ -259,11 +285,19 @@ fun PlaylistDetailView(
         }
     }
 
+    /**
+     * [ID] Mengaktifkan atau membatalkan pilihan satu lagu berdasarkan URI dengan umpan balik haptik.
+     * [EN] Toggles selection state for a single track URI with haptic feedback.
+     */
     fun toggleUri(uri: String) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri
     }
 
+    /**
+     * [ID] Memilih seluruh lagu yang sedang tampil atau mengosongkan pilihan jika semua sudah terpilih.
+     * [EN] Selects all currently displayed tracks, or clears selection if all are already selected.
+     */
     fun selectAllOrClear() {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val visibleUris = displayedTracks.map { it.uri }.toSet()
@@ -274,6 +308,10 @@ fun PlaylistDetailView(
         }
     }
 
+    /**
+     * [ID] Memilih seluruh rentang lagu secara inklusif antara indeks terpilih pertama dan terakhir.
+     * [EN] Inclusively selects the contiguous track range between the first and last selected indices.
+     */
     fun selectRange() {
         val indices = displayedTracks.mapIndexedNotNull { idx, t -> if (t.uri in selectedUris) idx else null }
         if (indices.size < 2) {
@@ -286,6 +324,10 @@ fun PlaylistDetailView(
         selectedUris = selectedUris + displayedTracks.subList(lo, hi + 1).map { it.uri }
     }
 
+    /**
+     * [ID] Mengembalikan daftar lagu yang terpilih sesuai urutan tampilan saat ini.
+     * [EN] Returns selected tracks preserving the current displayed order.
+     */
     fun getSelectedTracks(): List<TrackMetadata> {
         return displayedTracks.filter { it.uri in selectedUris }
     }
@@ -295,7 +337,7 @@ fun PlaylistDetailView(
         val hPad = if (isLandscape) 12.dp else 16.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Poweramp-style Playlist Detail Header
+            // ID: Header detail playlist bergaya Poweramp (judul, jumlah lagu, durasi total, ubah nama, ekspor) | EN: Poweramp-style Playlist Detail Header (title, track count, total duration, rename, export)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -351,7 +393,7 @@ fun PlaylistDetailView(
                     }
                 }
 
-                // 4 Circular / Pill Action Buttons matching Poweramp (Shuffle | Play | Search | Pilih)
+                // ID: 4 tombol aksi cepat bulat/pil (Acak | Putar | Cari | Pilih) | EN: 4 circular/pill quick action buttons matching Poweramp (Shuffle | Play | Search | Select)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -467,6 +509,7 @@ fun PlaylistDetailView(
                     )
                 }
             } else {
+                // ID: Reorder hanya aktif saat mode seleksi dan pencarian kosong agar indeks tetap konsisten | EN: Reordering is only enabled in selection mode with an empty search query to keep indices consistent
                 val canReorder = selectionMode && searchQuery.isBlank()
                 LazyColumn(
                     state = listState,
@@ -486,6 +529,7 @@ fun PlaylistDetailView(
                         val dragBadgeCount = if (isDraggingThis && isChecked && selectedUris.size > 1) selectedUris.size else null
                         val curUriState by rememberUpdatedState(track.uri)
 
+                        // ID: Item yang diseret diangkat ke zIndex tinggi dengan skala/translasi, selain itu memakai animateItem() | EN: Dragged item is elevated with zIndex/scale/translation; non-dragged items use animateItem()
                         val rowModifier = if (isDraggingThis) {
                             Modifier
                                 .zIndex(12f)
@@ -518,6 +562,7 @@ fun PlaylistDetailView(
                                 if (!selectionMode) selectionMode = true
                                 selectedUris = selectedUris + track.uri
                             },
+                            // ID: Gesture drag vertikal khusus pada pegangan reorder untuk menggeser satu atau banyak item terpilih | EN: Vertical drag gesture attached to the reorder handle to move single or multi-selected items
                             dragHandleModifier = if (canReorder) {
                                 Modifier.pointerInput(track.uri) {
                                     detectVerticalDragGestures(
@@ -550,7 +595,7 @@ fun PlaylistDetailView(
             }
         }
 
-        // Poweramp-style Floating Selection Action Sheet anchored at bottom
+        // ID: Bilah aksi multi-pilih mengambang di bagian bawah layar | EN: Poweramp-style floating selection action sheet anchored at bottom
         AnimatedVisibility(
             visible = selectionMode,
             enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
@@ -601,6 +646,7 @@ fun PlaylistDetailView(
                     }
                 },
                 onShare = {
+                    // ID: Bagikan 1 berkas (ACTION_SEND) atau banyak berkas audio (ACTION_SEND_MULTIPLE) lewat chooser sistem | EN: Share single (ACTION_SEND) or multiple audio files (ACTION_SEND_MULTIPLE) via system chooser
                     val sel = getSelectedTracks()
                     if (sel.isNotEmpty()) {
                         val uris = ArrayList<Uri>(sel.map { Uri.parse(it.uri) })
@@ -633,6 +679,7 @@ fun PlaylistDetailView(
         }
     }
 
+    // ID: Dialog ubah nama playlist | EN: Rename playlist dialog
     if (showRenameDialog) {
         var nameInput by remember(playlist.name) { mutableStateOf(playlist.name) }
         AlertDialog(
@@ -659,6 +706,7 @@ fun PlaylistDetailView(
         )
     }
 
+    // ID: Dialog tambah lagu terpilih ke playlist lain atau buat playlist baru | EN: Dialog to add selected tracks to another playlist or create a new one
     if (showAddBatchDialog) {
         val sel = getSelectedTracks()
         val selUris = sel.map { it.uri }
@@ -681,6 +729,7 @@ fun PlaylistDetailView(
         )
     }
 
+    // ID: Dialog info teknis & edit tag metadata untuk lagu terpilih pertama | EN: Technical info & metadata tag editor dialog for the first selected track
     showInfoTrack?.let { t ->
         TrackInfoAndTagsDialog(
             track = t,
@@ -692,6 +741,7 @@ fun PlaylistDetailView(
         )
     }
 
+    // ID: Dialog pencarian sampul album online untuk lagu terpilih | EN: Online album cover search dialog for selected tracks
     showCoverTargetTracks?.let { targets ->
         val lead = targets.first()
         OnlineCoverDialog(
@@ -707,6 +757,10 @@ fun PlaylistDetailView(
     }
 }
 
+/**
+ * [ID] Tombol ikon berbentuk lingkaran pada header detail playlist (Acak, Putar, Cari) dengan dukungan mode ringkas.
+ * [EN] Circular icon action button for the playlist detail header (Shuffle, Play, Search) with compact sizing support.
+ */
 @Composable
 private fun PlaylistCircleActionButton(
     icon: ImageVector,
@@ -735,6 +789,12 @@ private fun PlaylistCircleActionButton(
     }
 }
 
+/**
+ * [ID] Baris item lagu dalam playlist dengan checkbox multi-pilih, thumbnail sampul asinkron, indikator equalizer
+ * saat diputar, badge jumlah item drag multi-pilihan, serta drag handle atau badge kualitas audio.
+ * [EN] Playlist track row card with multi-select checkbox, async cover thumbnail, playing equalizer overlay,
+ * multi-item drag count badge, and reorder drag handle or audio quality badge.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistTrackItemRow(
@@ -890,6 +950,12 @@ private fun PlaylistTrackItemRow(
     }
 }
 
+/**
+ * [ID] Bilah aksi mengambang untuk mode multi-pilih (Pilih Semua, Rentang, penghitung, dan aksi batch)
+ * yang menyesuaikan tata letak antara baris gulir horizontal (lanskap) dan grid 2 baris (potret).
+ * [EN] Floating multi-selection bottom bar (Select All, Range, counter, and batch actions)
+ * adapting between a horizontal scrollable row (landscape) and a 2-row action grid (portrait).
+ */
 @Composable
 private fun PlaylistSelectionBottomBar(
     selectedCount: Int,
@@ -1013,6 +1079,10 @@ private fun PlaylistSelectionBottomBar(
     }
 }
 
+/**
+ * [ID] Sel tombol ikon + label pada bilah aksi seleksi dengan opasitas redup saat tidak aktif.
+ * [EN] Reusable icon + label action cell inside the selection bar with dimmed opacity when disabled.
+ */
 @Composable
 private fun SelectionActionCell(
     icon: ImageVector,
@@ -1046,6 +1116,10 @@ private fun SelectionActionCell(
     }
 }
 
+/**
+ * [ID] Dialog batch untuk menambahkan sekumpulan lagu terpilih ke playlist lain atau membuat playlist baru.
+ * [EN] Batch dialog for adding selected tracks to another existing playlist or creating a new playlist.
+ */
 @Composable
 private fun BatchAddToPlaylistDialog(
     selectedCount: Int,
@@ -1098,6 +1172,12 @@ private fun BatchAddToPlaylistDialog(
     )
 }
 
+/**
+ * [ID] Dialog informasi teknis audio (format, sample rate, bit depth, bitrate) dan editor tag metadata
+ * (judul, artis, album, genre) beserta opsi pencarian tag online via iTunes.
+ * [EN] Audio technical info (format, sample rate, bit depth, bitrate) and metadata tag editor dialog
+ * (title, artist, album, genre) with optional online iTunes tag lookup.
+ */
 @Composable
 private fun TrackInfoAndTagsDialog(
     track: TrackMetadata,
@@ -1176,6 +1256,10 @@ private fun TrackInfoAndTagsDialog(
     }
 }
 
+/**
+ * [ID] Memformat total durasi playlist dari milidetik ke format `J:MM:DD` atau `M:DD`.
+ * [EN] Formats total playlist duration from milliseconds into `H:MM:SS` or `M:SS`.
+ */
 private fun formatPlaylistDuration(ms: Long): String {
     val totalSecs = (ms / 1000L).coerceAtLeast(0L)
     val hrs = totalSecs / 3600L

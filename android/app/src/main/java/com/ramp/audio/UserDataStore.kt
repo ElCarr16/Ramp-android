@@ -15,17 +15,29 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
+/**
+ * [ID] Memformat epoch milidetik menjadi kunci tanggal `yyyy-MM-dd`.
+ * [EN] Formats an epoch millisecond timestamp into a `yyyy-MM-dd` date key.
+ */
 fun formatDateKey(timeMs: Long = System.currentTimeMillis()): String {
     val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     return sdf.format(Date(timeMs))
 }
 
+/**
+ * [ID] Menghasilkan kunci tanggal `yyyy-MM-dd` untuk [daysAgo] hari sebelum hari ini.
+ * [EN] Returns the `yyyy-MM-dd` date key for [daysAgo] days before today.
+ */
 fun dateKeyDaysAgo(daysAgo: Int): String {
     val cal = Calendar.getInstance()
     cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
     return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
 }
 
+/**
+ * [ID] Agregasi statistik mendengarkan harian (total detik, jumlah putar per lagu, dan durasi per lagu).
+ * [EN] Daily listening statistics bucket (total seconds, per-track play counts, and per-track seconds).
+ */
 @Immutable
 data class DailyListeningBucket(
     val dateKey: String,
@@ -34,6 +46,10 @@ data class DailyListeningBucket(
     val trackSecs: Map<String, Long> = emptyMap()
 )
 
+/**
+ * [ID] Daftar putar (playlist) buatan pengguna.
+ * [EN] User-created playlist model.
+ */
 @Immutable
 data class UserPlaylist(
     val id: String,
@@ -41,6 +57,10 @@ data class UserPlaylist(
     val trackUris: List<String>
 )
 
+/**
+ * [ID] Snapshot lengkap preferensi, koleksi, statistik mendengarkan, dan sesi terakhir pengguna yang disimpan di `user_data.json`.
+ * [EN] Complete immutable snapshot of user preferences, collections, listening stats, and last playback session persisted in `user_data.json`.
+ */
 @Immutable
 data class UserAppData(
     val favoriteUris: Set<String> = emptySet(),
@@ -75,18 +95,33 @@ data class UserAppData(
     val lastPositionMs: Long = 0L
 )
 
+/**
+ * [ID] Penyimpanan persisten thread-safe berbasis JSON untuk [UserAppData] dan [DspSettings].
+ *      Menggunakan [ioLock] untuk sinkronisasi I/O serta [saveExecutor] single-thread agar penulisan berurutan.
+ * [EN] Thread-safe JSON persistence store for [UserAppData] and [DspSettings].
+ *      Synchronizes file I/O with [ioLock] and serializes async writes via a single-thread [saveExecutor].
+ */
 object UserDataStore {
 
     private const val FILE_NAME = "user_data.json"
+    // ID: Kunci monitor bersama untuk sinkronisasi baca/tulis JSON | EN: Shared monitor lock synchronizing JSON read/write access
     private val ioLock = Any()
+    // ID: Single-thread executor agar antrean saveAsync berurutan tanpa race condition | EN: Single-thread executor to serialize saveAsync calls in FIFO order
     private val saveExecutor = Executors.newSingleThreadExecutor()
 
+    /**
+     * [ID] Memuat [UserAppData] dari `user_data.json` secara thread-safe, memulihkan DSP ke Rust (`updateDspSettings`), dan memigrasi nilai enum lama.
+     * [EN] Loads [UserAppData] from `user_data.json` thread-safely, hydrates Rust DSP settings (`updateDspSettings`), and migrates legacy enum values.
+     *
+     * @param context [ID] Konteks Android untuk akses `filesDir`. / [EN] Android context for `filesDir` access.
+     */
     fun load(context: Context): UserAppData = synchronized(ioLock) {
         val file = File(context.filesDir, FILE_NAME)
         if (!file.exists()) return UserAppData()
         return try {
             val root = JSONObject(file.readText())
 
+            // ID: Muat daftar favorit, riwayat putar, dan playlist | EN: Parse favorites, recent history, and playlists
             val favs = mutableSetOf<String>()
             root.optJSONArray("favoriteUris")?.let { arr ->
                 for (i in 0 until arr.length()) favs.add(arr.getString(i))
@@ -115,6 +150,7 @@ object UserDataStore {
                 }
             }
 
+            // ID: Muat profil EQ kustom dengan padding minimal 10 band | EN: Parse custom EQ profiles and pad bandsDb to at least 10 bands
             val profiles = mutableListOf<CustomEqProfile>()
             root.optJSONArray("customEqProfiles")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -137,6 +173,7 @@ object UserDataStore {
                 }
             }
 
+            // ID: Muat offset lirik, playCounts, dailyStats, dan metadataOverrides | EN: Parse lyrics offsets, play counts, daily stats, and metadata overrides
             val offsets = mutableMapOf<String, Float>()
             root.optJSONObject("lyricsOffsets")?.let { o ->
                 o.keys().forEach { k -> offsets[k] = o.optDouble(k, 0.0).toFloat() }
@@ -182,6 +219,7 @@ object UserDataStore {
                 }
             }
 
+            // ID: Parsing enum secara aman dengan fallback default | EN: Safe enum parsing with default fallbacks for backward compatibility
             val themeMode = runCatching {
                 ThemeMode.valueOf(root.optString("themeMode", ThemeMode.DARK.name))
             }.getOrDefault(ThemeMode.DARK)
@@ -216,6 +254,7 @@ object UserDataStore {
                 )
             } ?: AudioOutputConfig()
 
+            // ID: Hidrasi konfigurasi DSP tersimpan langsung ke engine native Rust | EN: Hydrate persisted DSP configuration directly into the native Rust engine
             root.optJSONObject("dsp")?.let { dspObj ->
                 val presetName = dspObj.optString("preset", EqPreset.FLAT.name)
                 val preset = runCatching { EqPreset.valueOf(presetName) }.getOrDefault(EqPreset.FLAT)
@@ -244,6 +283,7 @@ object UserDataStore {
                 )
             }
 
+            // ID: Migrasi nilai legacy ("NAVBAR"/"SIDEBAR") ke NavigationStyle terbaru | EN: Migrate legacy ("NAVBAR"/"SIDEBAR") values to the current NavigationStyle enum
             fun parseNavStyle(raw: String): NavigationStyle = when (raw) {
                 "NAVBAR" -> NavigationStyle.BOTTOM_NAVBAR
                 "SIDEBAR" -> NavigationStyle.LEFT_SIDEBAR
@@ -291,20 +331,31 @@ object UserDataStore {
         }
     }
 
+    /**
+     * [ID] Menjadwalkan penyimpanan [UserAppData] (dan opsional [DspSettings]) secara asinkron di [saveExecutor].
+     * [EN] Enqueues an asynchronous write of [UserAppData] (and optional [DspSettings]) on [saveExecutor].
+     */
     fun saveAsync(context: Context, data: UserAppData, dsp: DspSettings? = null) {
+        // ID: Gunakan applicationContext agar tidak menahan referensi Activity | EN: Use applicationContext to avoid leaking an Activity reference
         val appCtx = context.applicationContext
         saveExecutor.execute { save(appCtx, data, dsp) }
     }
 
+    /**
+     * [ID] Menyimpan [UserAppData] (dan opsional [DspSettings]) ke `user_data.json` secara sinkron dan thread-safe; blok `"dsp"` lama dipertahankan bila [dsp] `null`.
+     * [EN] Synchronously and thread-safely persists [UserAppData] (and optional [DspSettings]) to `user_data.json`, preserving existing `"dsp"` data when [dsp] is `null`.
+     */
     fun save(context: Context, data: UserAppData, dsp: DspSettings? = null) = synchronized(ioLock) {
         try {
             val file = File(context.filesDir, FILE_NAME)
+            // ID: Muat root JSON lama agar field yang tidak dikirim ulang (seperti "dsp") tetap utuh | EN: Load existing root JSON so omitted sections (such as "dsp") are preserved
             val root = if (file.exists()) {
                 runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
             } else {
                 JSONObject()
             }
 
+            // ID: Batasi recentUris hingga 100 entri terbaru | EN: Cap recentUris at the 100 most recent entries
             root.put("favoriteUris", JSONArray(data.favoriteUris.toList()))
             root.put("recentUris", JSONArray(data.recentUris.take(100)))
             root.put("themeMode", data.themeMode.name)
@@ -349,6 +400,7 @@ object UserDataStore {
             root.put("playCounts", JSONObject().apply {
                 data.playCounts.forEach { (k, v) -> put(k, v) }
             })
+            // ID: Simpan maksimal 1100 hari (~3 tahun) statistik harian terbaru | EN: Retain at most the 1100 most recent daily stat buckets (~3 years)
             root.put("dailyStats", JSONObject().apply {
                 data.dailyStats.entries.sortedByDescending { it.key }.take(1100).forEach { (dateKey, bucket) ->
                     put(dateKey, JSONObject().apply {
@@ -401,6 +453,7 @@ object UserDataStore {
             }
             root.put("customEqProfiles", profArr)
 
+            // ID: Perbarui blok "dsp" hanya jika snapshot DspSettings disertakan | EN: Update the "dsp" block only when a DspSettings snapshot is provided
             dsp?.let { s ->
                 root.put(
                     "dsp",

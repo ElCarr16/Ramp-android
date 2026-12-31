@@ -51,6 +51,23 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/**
+ * [ID] Bilah pencari (seek bar) interaktif bergaya gelombang sinus animasi. Saat memutar dan
+ * tidak diseret, segmen aktif merender gelombang berjalan pada tahap draw (`DrawScope`) tanpa
+ * rekomposisi berlebih, dilengkapi gestur tap/drag haptik dan scrub bubble pratinjau waktu.
+ *
+ * [EN] Interactive animated sine-wave seek bar. While playing and not dragging, the active
+ * segment renders a traveling wave inside the draw pass (`DrawScope`) to avoid extra recompositions,
+ * supporting tap/drag gestures with haptics and a floating time-preview scrub bubble.
+ *
+ * @param progress [ID] Posisi pemutaran saat ini (`0f..1f`). | [EN] Current playback position (`0f..1f`).
+ * @param isPlaying [ID] Status pemutaran aktif (mengendalikan amplitudo gelombang). | [EN] Active playback state (controls wave amplitude).
+ * @param onSeek [ID] Callback saat ketukan atau seretan selesai. | [EN] Callback invoked when a tap or drag seek finishes.
+ * @param modifier [ID] Modifier tata letak opsional. | [EN] Optional layout modifier.
+ * @param durationMs [ID] Total durasi trek (ms) untuk pratinjau scrub bubble. | [EN] Total track duration (ms) for the scrub bubble preview.
+ * @param activeColor [ID] Warna gelombang aktif, efek pendar, dan thumb. | [EN] Active wave, glow, and thumb color.
+ * @param trackColor [ID] Warna lintasan tidak aktif. | [EN] Inactive track color.
+ */
 @Composable
 fun WavySeekBar(
     progress: Float,
@@ -63,17 +80,20 @@ fun WavySeekBar(
 ) {
     val colors = LocalRampColors.current
     val haptic = LocalHapticFeedback.current
+    // ID: State scrub lokal agar thumb responsif sebelum seek diterapkan | EN: Local scrub state so the thumb responds immediately before seeking
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(progress) }
     var lastHapticSec by remember { mutableLongStateOf(-1L) }
     val shownProgress = (if (isDragging) dragProgress else progress).coerceIn(0f, 1f)
 
+    // ID: Transisi amplitudo gelombang (mengembang saat putar, melurus saat jeda/drag) | EN: Wave amplitude transition (active while playing, flat when paused/dragging)
     val amplitudeFactor = animateFloatAsState(
         targetValue = if (isPlaying && !isDragging) 1f else 0f,
         animationSpec = tween(durationMillis = 320),
         label = "waveAmplitude"
     )
 
+    // ID: Pergeseran fase kontinu 0..2π (1050 ms/siklus) untuk gelombang berjalan | EN: Continuous 0..2π phase shift (1050 ms/cycle) for traveling wave motion
     val infiniteTransition = rememberInfiniteTransition(label = "wavePhase")
     val phaseState = infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -92,6 +112,7 @@ fun WavySeekBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(32.dp)
+                // ID: Gestur ketuk tunggal untuk melompat langsung ke rasio posisi X | EN: Single-tap gesture to jump directly to horizontal ratio X
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -99,6 +120,7 @@ fun WavySeekBar(
                         onSeek(ratio)
                     }
                 }
+                // ID: Gestur seret horizontal untuk scrubbing halus & pratinjau real-time | EN: Horizontal drag gesture for smooth scrubbing & live time preview
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
@@ -133,7 +155,7 @@ fun WavySeekBar(
             val activeX = width * shownProgress
             val strokePx = if (isDragging) 5.dp.toPx() else 3.8.dp.toPx()
 
-            // Inactive track
+            // ID: Lintasan tidak aktif (garis lurus dari thumb ke ujung kanan) | EN: Inactive track (straight line from thumb to right edge)
             if (activeX < width) {
                 drawLine(
                     color = trackColor,
@@ -144,7 +166,7 @@ fun WavySeekBar(
                 )
             }
 
-            // Active wavy line (reads animated phase only during draw pass)
+            // ID: Gelombang sinus aktif y(x) = centerY + A*sin((x/λ)*2π - φ); fase dibaca di draw pass | EN: Active sine wave y(x) = centerY + A*sin((x/λ)*2π - φ); phase read only in draw pass
             if (activeX > 1f) {
                 val amp = 3.6.dp.toPx() * amplitudeFactor.value
                 val phase = phaseState.value
@@ -160,11 +182,13 @@ fun WavySeekBar(
                 val endY = centerY + amp * sin((activeX / wavelength) * (2.0 * PI).toFloat() - phase)
                 path.lineTo(activeX, endY)
 
+                // ID: Lapisan outer glow lembut di belakang gelombang | EN: Soft outer glow layer behind the main wave
                 drawPath(
                     path = path,
                     color = activeColor.copy(alpha = 0.28f),
                     style = Stroke(width = strokePx + 4.dp.toPx(), cap = StrokeCap.Round)
                 )
+                // ID: Garis inti gelombang aktif | EN: Primary active wave stroke
                 drawPath(
                     path = path,
                     color = activeColor,
@@ -172,7 +196,7 @@ fun WavySeekBar(
                 )
             }
 
-            // Thumb glow + handle
+            // ID: Efek pendar & handle thumb (membesar saat diseret) | EN: Thumb halo glow & handle (expands while dragging)
             if (isDragging) {
                 drawCircle(
                     color = activeColor.copy(alpha = 0.28f),
@@ -192,6 +216,7 @@ fun WavySeekBar(
             )
         }
 
+        // ID: Gelembung pratinjau waktu (scrub bubble) melayang di atas thumb saat drag | EN: Floating time-preview scrub bubble shown above the thumb while dragging
         AnimatedVisibility(
             visible = isDragging && durationMs > 0L,
             enter = fadeIn(tween(120)) + scaleIn(tween(120), initialScale = 0.85f),
@@ -199,6 +224,7 @@ fun WavySeekBar(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .offset {
+                    // ID: Batasi offset X agar gelembung tidak terpotong di tepi layar | EN: Clamp horizontal offset so the bubble stays within screen bounds
                     val thumbX = (totalWidthPx * shownProgress).roundToInt()
                     val clampedX = (thumbX - 42).coerceIn(0, (totalWidthPx - 96).roundToInt().coerceAtLeast(0))
                     IntOffset(clampedX, -64)

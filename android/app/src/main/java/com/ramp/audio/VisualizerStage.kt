@@ -56,20 +56,44 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
+/**
+ * [ID] Mode visualisasi spektrum frekuensi yang dapat diganti pengguna secara siklik.
+ * [EN] Frequency spectrum visualization modes cyclable by the user.
+ *
+ * @property label [ID] Label singkat tombol pemilih mode. | [EN] Short label shown on the mode toggle pill.
+ */
 private enum class SpectrumVisualMode(val label: String) {
+    /** [ID] Batang vertikal 32-band dengan indikator peak-hold. | [EN] 32-band vertical bars with peak-hold caps. */
     BARS("32-Bar"),
+    /** [ID] Kurva gelombang cubic Bezier halus dengan gradien isian. | [EN] Smooth cubic Bezier wave curve with gradient fill. */
     WAVE("Wave"),
+    /** [ID] Batang simetris yang memancar ke atas dan bawah dari tengah. | [EN] Vertically mirrored bars radiating from center. */
     MIRROR("Mirror")
 }
 
+/** [ID] Jumlah band spektrum hasil interpolasi pada Canvas. | [EN] Number of interpolated spectrum bands rendered on Canvas. */
 private const val DISPLAY_BANDS = 32
 
+/**
+ * [ID] Panggung visualisasi audio real-time yang memadukan meteran VU analog stereo (`CH-L`/`CH-R`)
+ * dengan penganalisis spektrum 32-band fluida (hingga 120 Hz). Data 16-band Rust FFI di-poll di
+ * luar thread UI (~50 Hz), diinterpolasi via spline Catmull-Rom ke 32 band, dan disimulasikan
+ * dengan fisika balistik independen frame-rate di dalam `withFrameNanos`.
+ *
+ * [EN] Real-time audio visualizer stage combining stereo analog VU dials (`CH-L`/`CH-R`) with a
+ * fluid 32-band spectrum analyzer (up to 120 Hz). Raw 16-band Rust FFI snapshots are polled off
+ * the UI thread (~50 Hz), Catmull-Rom interpolated to 32 bands, and animated with frame-rate-
+ * independent ballistic physics inside `withFrameNanos`.
+ *
+ * @param isPlaying [ID] Status pemutaran aktif (reset ke -60 dB saat `false`). | [EN] Active playback state (resets to -60 dB when `false`).
+ */
 @Composable
 fun VisualizerStage(isPlaying: Boolean) {
     val colors = LocalRampColors.current
     val emptySnapshot = remember {
         MeterSnapshot(0f, 0f, -60f, -60f, List(16) { 0f })
     }
+    // ID: Referensi atomik lock-free antara poller FFI & frame loop UI | EN: Lock-free atomic snapshot bridge between FFI poller & UI frame loop
     val latestRef = remember { AtomicReference(emptySnapshot) }
     val frameTick = remember { mutableLongStateOf(0L) }
     var displayLeftDb by remember { mutableStateOf(-60f) }
@@ -77,6 +101,7 @@ fun VisualizerStage(isPlaying: Boolean) {
     var visualModeIdx by remember { mutableIntStateOf(0) }
     val visualMode = SpectrumVisualMode.entries[visualModeIdx % SpectrumVisualMode.entries.size]
 
+    // ID: Buffer status fisika per-band (target, halus, peak-hold, timer & kecepatan jatuh) | EN: Per-band physics state buffers (target, smoothed, peak-hold, hold timer & fall velocity)
     val targetBands = remember { FloatArray(DISPLAY_BANDS) }
     val smoothBands = remember { FloatArray(DISPLAY_BANDS) }
     val peakHold = remember { FloatArray(DISPLAY_BANDS) }
@@ -85,7 +110,7 @@ fun VisualizerStage(isPlaying: Boolean) {
     val leftNeedle = remember { mutableFloatStateOf(0f) }
     val rightNeedle = remember { mutableFloatStateOf(0f) }
 
-    // Poll Rust FFI meter strictly off the UI thread (~50 Hz) so UI vsync is never blocked
+    // ID: Polling meter Rust FFI di thread Default (~50 Hz) agar VSync UI tidak terblokir | EN: Poll Rust FFI meter on Dispatchers.Default (~50 Hz) so UI VSync is never blocked
     LaunchedEffect(isPlaying) {
         if (!isPlaying) {
             latestRef.set(emptySnapshot)
@@ -99,19 +124,20 @@ fun VisualizerStage(isPlaying: Boolean) {
         }
     }
 
-    // 60/90/120Hz frame-locked fluid physics with Catmull-Rom 16->32 band interpolation
+    // ID: Loop fisika frame-locked (60/90/120 Hz) dengan interpolasi Catmull-Rom 16->32 band | EN: Frame-locked (60/90/120 Hz) fluid physics loop with Catmull-Rom 16->32 band interpolation
     LaunchedEffect(isPlaying) {
         var lastNs = 0L
         var lastTextSyncNs = 0L
         while (isActive) {
             withFrameNanos { frameNs ->
+                // ID: Delta waktu frame (dt dalam detik), dibatasi 2ms..50ms untuk stabilitas | EN: Frame delta time (dt in seconds), clamped to 2ms..50ms for stability
                 val dt = if (lastNs == 0L) 0.016f else ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.002f, 0.05f)
                 lastNs = frameNs
 
                 val snap = if (isPlaying) latestRef.get() else emptySnapshot
                 val raw16 = snap.bands
 
-                // Smooth Catmull-Rom interpolation from 16 Rust bands to 32 display bands
+                // ID: Interpolasi spline Catmull-Rom dari 16 band Rust ke 32 band tampilan | EN: Smooth Catmull-Rom spline interpolation from 16 Rust bands to 32 display bands
                 for (i in 0 until DISPLAY_BANDS) {
                     val f = (i.toFloat() / (DISPLAY_BANDS - 1).toFloat()) * 15f
                     val idx = f.toInt().coerceIn(0, 14)
@@ -123,7 +149,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                     targetBands[i] = catmullRom(p0, p1, p2, p3, t).coerceIn(0f, 1f)
                 }
 
-                // Frame-rate-independent exponential attack/decay + gravity peak caps
+                // ID: Filter attack/decay eksponensial independen frame-rate + gravitasi peak-hold | EN: Frame-rate-independent exponential attack/decay + gravity peak-hold caps
                 val attackAlpha = 1f - exp(-dt * 24f)
                 val decayAlpha = 1f - exp(-dt * 7.8f)
 
@@ -134,6 +160,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                     val next = (cur + (tgt - cur) * alpha).coerceIn(0f, 1f)
                     smoothBands[i] = if (next < 0.002f) 0f else next
 
+                    // ID: Tahan puncak 220 ms lalu jatuhkan dengan percepatan gravitasi | EN: Hold peak for 220 ms then drop with gravitational acceleration
                     if (next >= peakHold[i]) {
                         peakHold[i] = next
                         peakHoldTimer[i] = 0.22f
@@ -146,7 +173,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                     }
                 }
 
-                // Smooth ballistic analog VU needles
+                // ID: Fisika balistik jarum VU (-45 dB..+3 dB -> 0..1; naik cepat, turun halus) | EN: Analog VU needle ballistics (-45 dB..+3 dB -> 0..1; fast rise, smooth fall)
                 val lTarget = ((snap.leftDb + 45f) / 48f).coerceIn(0f, 1f)
                 val rTarget = ((snap.rightDb + 45f) / 48f).coerceIn(0f, 1f)
                 val vuRise = 1f - exp(-dt * 20f)
@@ -156,9 +183,10 @@ fun VisualizerStage(isPlaying: Boolean) {
                 leftNeedle.floatValue = lCur + (lTarget - lCur) * (if (lTarget > lCur) vuRise else vuFall)
                 rightNeedle.floatValue = rCur + (rTarget - rCur) * (if (rTarget > rCur) vuRise else vuFall)
 
-                // Trigger Canvas draw pass only (zero layout recomposition)
+                // ID: Picu fase draw Canvas saja tanpa rekomposisi layout | EN: Trigger Canvas draw pass only (zero layout recomposition)
                 frameTick.longValue = frameNs
 
+                // ID: Batasi pembaruan teks angka dB tiap ~130 ms agar mudah dibaca | EN: Throttle dB numeric text updates to ~130 ms for readability
                 if (frameNs - lastTextSyncNs >= 130_000_000L) {
                     lastTextSyncNs = frameNs
                     displayLeftDb = snap.leftDb
@@ -169,10 +197,12 @@ fun VisualizerStage(isPlaying: Boolean) {
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // ID: Tata letak adaptif: lanskap (VU di kiri), potret (VU di atas spektrum) | EN: Adaptive layout: landscape (VU on left), portrait (VU above spectrum)
         val isWide = maxWidth > maxHeight * 1.15f
         val compact = maxHeight < 250.dp
         val gap = if (compact) 8.dp else 12.dp
 
+        /** [ID] Kartu penganalisis spektrum 32-band dengan pemilih mode visual. | [EN] 32-band spectrum analyzer card with visual mode toggle. */
         @Composable
         fun SpectrumCard(cardModifier: Modifier) {
             Box(
@@ -219,6 +249,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                     }
                     Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        // ID: Baca frameTick di DrawScope agar Canvas selalu redraw tiap VSync | EN: Read frameTick inside DrawScope to invalidate Canvas on every VSync
                         @Suppress("UNUSED_VARIABLE")
                         val tick = frameTick.longValue
                         val maxH = size.height
@@ -226,6 +257,7 @@ fun VisualizerStage(isPlaying: Boolean) {
 
                         when (visualMode) {
                             SpectrumVisualMode.BARS -> {
+                                // ID: Mode 32-Bar: rel latar, batang gradien aktif, dan garis peak-hold | EN: 32-Bar mode: background tracks, gradient active bars, and gold peak-hold caps
                                 val slotWidth = width / DISPLAY_BANDS
                                 val barWidth = (slotWidth * 0.62f).coerceAtLeast(2f)
                                 val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -268,6 +300,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                             }
 
                             SpectrumVisualMode.WAVE -> {
+                                // ID: Mode Wave: kurva cubic Bezier halus + gradien isian & outer glow | EN: Wave mode: smooth cubic Bezier path + gradient area fill & outer glow
                                 val stepX = width / (DISPLAY_BANDS - 1)
                                 val linePath = Path()
                                 val fillPath = Path()
@@ -308,6 +341,7 @@ fun VisualizerStage(isPlaying: Boolean) {
                             }
 
                             SpectrumVisualMode.MIRROR -> {
+                                // ID: Mode Mirror: batang spektrum dipantulkan simetris dari sumbu tengah | EN: Mirror mode: spectrum bars reflected symmetrically across vertical midpoint
                                 val midY = maxH / 2f
                                 val slotWidth = width / DISPLAY_BANDS
                                 val barWidth = (slotWidth * 0.58f).coerceAtLeast(2f)
@@ -407,6 +441,12 @@ fun VisualizerStage(isPlaying: Boolean) {
     }
 }
 
+/**
+ * [ID] Menghitung interpolasi spline kubik Catmull-Rom antara [p1] dan [p2] pada parameter [t] ∈ `[0, 1]`,
+ * memakai titik tetangga [p0] dan [p3] agar kurva mulus melewati setiap titik sampel.
+ * [EN] Evaluates a cubic Catmull-Rom spline between [p1] and [p2] at parameter [t] ∈ `[0, 1]`,
+ * using neighbor points [p0] and [p3] so the curve passes smoothly through every sample.
+ */
 private fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
     val t2 = t * t
     val t3 = t2 * t
@@ -418,6 +458,13 @@ private fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Fl
         )
 }
 
+/**
+ * [ID] Meteran VU analog bergaya dial lampu hangat klasik untuk satu saluran audio. Merender
+ * busur skala normal (72%) dan zona merah (28%) dalam bentang 90° (`225°..315°`) serta jarum
+ * yang digerakkan langsung oleh [needleState] di dalam fase draw Canvas.
+ * [EN] Vintage warm-illuminated analog VU dial for a single audio channel. Renders a 90° scale arc
+ * (`225°..315°`, 72% normal / 28% red zone) and a needle driven directly by [needleState] on Canvas.
+ */
 @Composable
 private fun AnalogVuDial(
     channelLabel: String,
@@ -426,7 +473,7 @@ private fun AnalogVuDial(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    // Vintage warm illuminated dial (matches RAMP desktop VU_FACE_BG)
+    // ID: Dial lampu hangat bergaya vintage (selaras dengan VU_FACE_BG desktop) | EN: Vintage warm illuminated dial face (matches RAMP desktop VU_FACE_BG)
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color(0xFFF3E6C8),
@@ -464,11 +511,13 @@ private fun AnalogVuDial(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
+                // ID: Poros jarum di tengah bawah dial agar sapuan busur 90° proporsional | EN: Needle pivot at bottom-center for a balanced 90° arc sweep
                 val pivot = Offset(size.width / 2f, size.height * 0.92f)
                 val radius = (size.width.coerceAtMost(size.height * 1.4f)) * 0.44f
 
                 val startAngle = 225f
                 val sweep = 90f
+                // ID: Busur zona normal (0%..72% skala) | EN: Normal-zone scale arc (0%..72%)
                 drawArc(
                     color = Color(0xFF3A3024),
                     startAngle = startAngle,
@@ -478,6 +527,7 @@ private fun AnalogVuDial(
                     size = Size(radius * 2, radius * 2),
                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
+                // ID: Busur zona merah / puncak (72%..100% skala) | EN: Red peak-zone scale arc (72%..100%)
                 drawArc(
                     color = Color(0xFFCE302C),
                     startAngle = startAngle + sweep * 0.72f,
@@ -488,6 +538,7 @@ private fun AnalogVuDial(
                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
 
+                // ID: Konversi posisi jarum (0..1) ke sudut polar -135°..-45° | EN: Map normalized needle value (0..1) to polar angle -135°..-45°
                 val angleDeg = -135.0 + needleState.floatValue.coerceIn(0f, 1f) * 90.0
                 val angleRad = angleDeg * (PI / 180.0)
                 val tip = Offset(

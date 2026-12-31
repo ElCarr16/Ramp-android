@@ -75,6 +75,10 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/**
+ * [ID] Pilihan periode agregasi statistik mendengarkan (Harian, Mingguan, Bulanan, Tahunan, Sepanjang Waktu).
+ * [EN] Listening statistics aggregation period options (Daily, Weekly, Monthly, Yearly, All-Time).
+ */
 private enum class StatsPeriod(val labelId: String, val labelEn: String) {
     DAILY("Harian", "Daily"),
     WEEKLY("Mingguan", "Weekly"),
@@ -83,18 +87,30 @@ private enum class StatsPeriod(val labelId: String, val labelEn: String) {
     ALL_TIME("Semua", "All-Time")
 }
 
+/**
+ * [ID] Tab kategori peringkat teratas pada layar statistik (Top Lagu, Top Album, Top Artis).
+ * [EN] Top rankings tab categories on the statistics screen (Top Songs, Top Albums, Top Artists).
+ */
 private enum class StatsRankTab(val labelId: String, val labelEn: String) {
     SONGS("Top Lagu", "Top Songs"),
     ALBUMS("Top Album", "Top Albums"),
     ARTISTS("Top Artis", "Top Artists")
 }
 
+/**
+ * [ID] Model statistik terperingkat untuk satu lagu (metadata lagu, jumlah putar, dan durasi dengar dalam detik).
+ * [EN] Ranked statistics model for a single track (track metadata, play count, and listening duration in seconds).
+ */
 private data class RankedTrackStat(
     val track: TrackMetadata,
     val plays: Int,
     val secs: Long
 )
 
+/**
+ * [ID] Model statistik agregasi untuk grup album atau artis beserta daftar lagu pustaka dan sampul perwakilan.
+ * [EN] Aggregated statistics model for an album or artist group with matching library tracks and cover track.
+ */
 private data class RankedGroupStat(
     val name: String,
     val subtitle: String,
@@ -104,12 +120,20 @@ private data class RankedGroupStat(
     val coverTrack: TrackMetadata?
 )
 
+/**
+ * [ID] Titik data tunggal pada grafik batang aktivitas (label sumbu X, durasi dalam detik, dan penanda sorotan).
+ * [EN] Single bar data point for the activity chart (X-axis label, duration in seconds, and highlight flag).
+ */
 private data class ChartPoint(
     val label: String,
     val valueSecs: Long,
     val isHighlighted: Boolean = false
 )
 
+/**
+ * [ID] Cuplikan lengkap hasil agregasi statistik untuk periode terpilih (KPI, streak, tren vs kemarin, grafik, dan peringkat).
+ * [EN] Complete aggregated statistics snapshot for the selected period (KPIs, streak, vs-yesterday trend, chart, and rankings).
+ */
 private data class PeriodStatsSnapshot(
     val subtitle: String,
     val listeningSecs: Long,
@@ -129,6 +153,10 @@ private data class PeriodStatsSnapshot(
     val topGenres: List<Pair<String, Int>>
 )
 
+/**
+ * [ID] Data sorotan harian berisi Song, Album, dan Artist of the Day beserta flag apakah berasal dari aktivitas hari ini.
+ * [EN] Daily spotlight payload containing Song, Album, and Artist of the Day with a flag indicating today's activity vs fallback.
+ */
 private data class SpotlightOfTheDay(
     val isFromToday: Boolean,
     val song: RankedTrackStat?,
@@ -136,6 +164,12 @@ private data class SpotlightOfTheDay(
     val artist: RankedGroupStat?
 )
 
+/**
+ * [ID] Layar statistik mendengarkan utama yang menampilkan pemilih periode, badge streak, Sorotan Hari Ini,
+ * kartu ringkasan KPI, grafik tren aktivitas Canvas, genre teratas, peringkat Lagu/Album/Artis, dan distribusi kualitas audio.
+ * [EN] Main listening analytics screen displaying period switcher, streak badge, Today's Spotlight,
+ * KPI summary cards, Canvas activity trend chart, top genres, Top Songs/Albums/Artists rankings, and library audio quality breakdown.
+ */
 @Composable
 fun StatsView(
     tracks: List<TrackMetadata>,
@@ -149,6 +183,7 @@ fun StatsView(
     var selectedPeriod by remember { mutableStateOf(StatsPeriod.DAILY) }
     var selectedRankTab by remember { mutableStateOf(StatsRankTab.SONGS) }
 
+    // ID: Hitung peta URI, sorotan hari ini, snapshot periode aktif, dan distribusi tingkat kualitas pustaka | EN: Compute URI lookup map, today's spotlight, active period snapshot, and library quality tier counts
     val trackMap = remember(tracks) { tracks.associateBy { it.uri } }
 
     val spotlight = remember(tracks, userData.dailyStats, userData.playCounts, userData.recentUris, lang) {
@@ -171,7 +206,7 @@ fun StatsView(
         contentPadding = PaddingValues(horizontal = hPad, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Period Switcher (Daily / Weekly / Monthly / Yearly / All-Time)
+        // ID: 1. Pemilih periode (Harian / Mingguan / Bulanan / Tahunan / Semua) beserta subtitle tanggal & badge streak | EN: 1. Period switcher (Daily / Weekly / Monthly / Yearly / All-Time) with date subtitle & streak badge
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -231,7 +266,7 @@ fun StatsView(
             }
         }
 
-        // 2. Spotlight: Song of the Day, Album of the Day, Artist of the Day
+        // ID: 2. Sorotan Hari Ini: Song, Album, dan Artist of the Day | EN: 2. Spotlight: Song of the Day, Album of the Day, Artist of the Day
         item {
             SpotlightOfTheDaySection(
                 spotlight = spotlight,
@@ -241,7 +276,7 @@ fun StatsView(
             )
         }
 
-        // 3. Period KPI Summary Cards (2x2 or 4-across in landscape)
+        // ID: 3. Kartu ringkasan KPI periode (grid 2x2 di potret atau 4 kolom sejajar di lanskap) | EN: 3. Period KPI summary cards (2x2 grid in portrait or 4-across row in landscape)
         item {
             val avgSecs = if (snapshot.activeDays > 0) snapshot.listeningSecs / snapshot.activeDays else 0L
             val kpiItems = listOf(
@@ -293,7 +328,7 @@ fun StatsView(
             }
         }
 
-        // 4. Activity Trend Chart (Daily progress / Weekly 7d / Monthly 4w / Yearly 12m / All-Time 6m)
+        // ID: 4. Grafik tren aktivitas mendengarkan (target harian / 7h / 4-5m / 12bln / 6bln terakhir) | EN: 4. Activity trend chart (daily progress / weekly 7d / monthly 4-5w / yearly 12m / all-time 6m)
         item {
             ActivityTrendCard(
                 title = trLang(lang, snapshot.chartTitleId, snapshot.chartTitleEn),
@@ -303,7 +338,7 @@ fun StatsView(
             )
         }
 
-        // 5. Top Genres Pill Breakdown (when available)
+        // ID: 5. Rincian pil genre teratas pada periode terpilih | EN: 5. Top genres pill breakdown for the selected period
         if (snapshot.topGenres.isNotEmpty()) {
             item {
                 Box(
@@ -345,7 +380,7 @@ fun StatsView(
             }
         }
 
-        // 6. Top Rankings Switcher (Top Songs / Top Albums / Top Artists for selected period)
+        // ID: 6. Pemilih tab peringkat (Top Lagu / Top Album / Top Artis) | EN: 6. Top rankings switcher (Top Songs / Top Albums / Top Artists for selected period)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -375,7 +410,7 @@ fun StatsView(
             }
         }
 
-        // 7. Ranked List Items
+        // ID: 7. Daftar peringkat dengan skala bar progres relatif terhadap skor tertinggi | EN: 7. Ranked list items with progress bar scaled relative to top score
         when (selectedRankTab) {
             StatsRankTab.SONGS -> {
                 if (snapshot.topTracks.isEmpty()) {
@@ -452,7 +487,7 @@ fun StatsView(
             }
         }
 
-        // 8. Audio Quality Distribution of Library
+        // ID: 8. Distribusi tingkat kualitas audio seluruh pustaka lagu | EN: 8. Audio quality tier distribution across the entire library
         item {
             Box(
                 modifier = Modifier
@@ -490,6 +525,12 @@ fun StatsView(
     }
 }
 
+/**
+ * [ID] Bagian Sorotan Hari Ini yang merender kartu hero Song of the Day serta kartu berdampingan
+ * Album of the Day dan Artist of the Day (atau pesan ajakan saat belum ada riwayat putar).
+ * [EN] Today's Spotlight section rendering the Song of the Day hero card alongside
+ * Album of the Day and Artist of the Day cards (or an onboarding prompt when empty).
+ */
 @Composable
 private fun SpotlightOfTheDaySection(
     spotlight: SpotlightOfTheDay,
@@ -526,7 +567,7 @@ private fun SpotlightOfTheDaySection(
             )
         }
 
-        // Song of the Day Hero Card
+        // ID: Kartu utama Song of the Day dengan gradien aksen dan tombol putar langsung | EN: Song of the Day hero card with accent gradient and direct play action
         spotlight.song?.let { songStat ->
             val track = songStat.track
             var thumb by remember(track.uri, coverRefreshKey) { mutableStateOf(CoverArtCache.peek(track.uri)) }
@@ -634,7 +675,7 @@ private fun SpotlightOfTheDaySection(
             )
         }
 
-        // Album of the Day + Artist of the Day side-by-side
+        // ID: Kartu berdampingan Album of the Day dan Artist of the Day | EN: Side-by-side Album of the Day and Artist of the Day cards
         if (spotlight.album != null || spotlight.artist != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -675,6 +716,10 @@ private fun SpotlightOfTheDaySection(
     }
 }
 
+/**
+ * [ID] Kartu sorotan ringkas untuk Album of the Day (thumbnail kotak) atau Artist of the Day (thumbnail lingkaran).
+ * [EN] Compact spotlight card for Album of the Day (square thumbnail) or Artist of the Day (circular thumbnail).
+ */
 @Composable
 private fun MiniSpotlightCard(
     badge: String,
@@ -766,6 +811,10 @@ private fun MiniSpotlightCard(
     }
 }
 
+/**
+ * [ID] Kartu ringkasan metrik KPI tunggal (ikon, judul metrik, dan nilai utama).
+ * [EN] Single KPI metric summary card (icon, metric title, and primary value).
+ */
 @Composable
 private fun AnalyticsKpiCard(
     title: String,
@@ -799,6 +848,12 @@ private fun AnalyticsKpiCard(
     }
 }
 
+/**
+ * [ID] Kartu grafik tren aktivitas berisi bilah target sesi harian 60 menit (khusus mode Harian)
+ * dan grafik batang kustom berbasis Compose Canvas dengan gradien sorotan serta label sumbu X.
+ * [EN] Activity trend card featuring an animated 60-minute daily session goal bar (Daily mode only)
+ * and a custom Compose Canvas rounded-bar chart with highlight gradient and X-axis labels.
+ */
 @Composable
 private fun ActivityTrendCard(
     title: String,
@@ -835,7 +890,8 @@ private fun ActivityTrendCard(
             }
 
             if (dailyGoalMode) {
-                val goalSecs = 3600L // 60 min daily audiophile session benchmark
+                // ID: Target sesi mendengarkan harian 60 menit (3600 detik) dengan animasi progres halus | EN: 60-minute (3600s) daily audiophile session benchmark with smooth progress animation
+                val goalSecs = 3600L
                 val rawFrac = (todaySecs.toFloat() / goalSecs.toFloat()).coerceIn(0f, 1f)
                 val animFrac by animateFloatAsState(
                     targetValue = rawFrac,
@@ -872,6 +928,7 @@ private fun ActivityTrendCard(
                 val barAccent = colors.accent
                 val barSecondary = colors.secondaryOrb
                 val trackInactive = colors.trackInactive
+                // ID: Grafik batang Canvas kustom menghitung lebar/celah dinamis, garis dasar, dan tinggi proporsional terhadap puncak | EN: Custom Canvas bar chart computing dynamic bar width/gap, baseline, and peak-normalized rounded bars
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -882,7 +939,7 @@ private fun ActivityTrendCard(
                     val barW = ((size.width - gap * (count - 1)) / count.toFloat()).coerceAtLeast(4.dp.toPx())
                     val radius = CornerRadius(barW * 0.42f, barW * 0.42f)
 
-                    // Subtle baseline
+                    // ID: Garis dasar tipis di bagian bawah grafik | EN: Subtle baseline along the bottom edge
                     drawLine(
                         color = trackInactive.copy(alpha = 0.55f),
                         start = Offset(0f, size.height - 1f),
@@ -933,6 +990,12 @@ private fun ActivityTrendCard(
     }
 }
 
+/**
+ * [ID] Baris item peringkat lagu/album/artis dengan warna medali (#1 emas, #2 perak, #3 perunggu),
+ * thumbnail sampul asinkron, bilah progres relatif, serta jumlah putar dan durasi dengar.
+ * [EN] Ranked song/album/artist row with medal colors (#1 gold, #2 silver, #3 bronze),
+ * async cover thumbnail, relative progress bar, and play count / listening duration.
+ */
 @Composable
 private fun RankedStatRow(
     rank: Int,
@@ -1034,6 +1097,10 @@ private fun RankedStatRow(
     }
 }
 
+/**
+ * [ID] Pesan kondisi kosong ketika belum ada aktivitas mendengarkan tercatat pada periode yang dipilih.
+ * [EN] Empty-state card displayed when no listening activity is recorded for the selected period.
+ */
 @Composable
 private fun EmptyPeriodMessage(period: StatsPeriod) {
     val colors = LocalRampColors.current
@@ -1057,6 +1124,10 @@ private fun EmptyPeriodMessage(period: StatsPeriod) {
     }
 }
 
+/**
+ * [ID] Baris distribusi kualitas audio pustaka berisi label tier, jumlah lagu, dan bilah progres proporsional.
+ * [EN] Library audio quality distribution row showing tier label, track count, and proportional progress bar.
+ */
 @Composable
 private fun QualityDistBar(label: String, count: Int, total: Int, barColor: Color) {
     val colors = LocalRampColors.current
@@ -1078,6 +1149,10 @@ private fun QualityDistBar(label: String, count: Int, total: Int, barColor: Colo
     }
 }
 
+/**
+ * [ID] Memformat durasi mendengarkan dalam detik menjadi teks ringkas `Xj Ym`, `Xm`, atau `Xs`.
+ * [EN] Formats listening duration in seconds into compact `Xh Ym`, `Xm`, or `Xs` text.
+ */
 private fun formatListeningDuration(totalSecs: Long): String {
     val s = totalSecs.coerceAtLeast(0L)
     val hrs = s / 3600L
@@ -1090,9 +1165,16 @@ private fun formatListeningDuration(totalSecs: Long): String {
     }
 }
 
+/**
+ * [ID] Menghitung jumlah hari beruntun (streak) aktif mendengarkan mundur dari hari ini
+ * (atau mulai dari kemarin jika hari ini belum ada aktivitas), hingga maksimum 365 hari.
+ * [EN] Computes the consecutive active listening day streak counting backwards from today
+ * (or starting from yesterday if today has no activity yet), up to 365 days.
+ */
 private fun computeStreakDays(dailyStats: Map<String, DailyListeningBucket>): Int {
     var streak = 0
     val todayBucket = dailyStats[dateKeyDaysAgo(0)]
+    // ID: Jika hari ini belum aktif, mulai evaluasi dari kemarin agar streak berjalan belum langsung putus | EN: If today has no activity yet, start from yesterday so an ongoing streak isn't prematurely broken
     val startOffset = if (todayBucket != null && (todayBucket.listeningSecs > 0L || todayBucket.trackPlays.isNotEmpty())) 0 else 1
     for (i in startOffset until 366) {
         val b = dailyStats[dateKeyDaysAgo(i)]
@@ -1105,6 +1187,12 @@ private fun computeStreakDays(dailyStats: Map<String, DailyListeningBucket>): In
     return streak
 }
 
+/**
+ * [ID] Menentukan Song, Album, dan Artist of the Day berdasarkan bucket aktivitas hari ini;
+ * jika hari ini belum ada putaran, fallback ke peringkat teratas sepanjang waktu atau riwayat putar terakhir.
+ * [EN] Determines Song, Album, and Artist of the Day from today's listening bucket;
+ * falls back to all-time top play counts or recently played tracks when today has no activity yet.
+ */
 private fun computeSpotlightOfTheDay(
     tracks: List<TrackMetadata>,
     trackMap: Map<String, TrackMetadata>,
@@ -1138,7 +1226,7 @@ private fun computeSpotlightOfTheDay(
         }
     }
 
-    // Fallback: All-time top or most recently played so cards stay informative before first play today
+    // ID: Fallback ke lagu teratas sepanjang waktu atau riwayat terbaru agar kartu tetap informatif sebelum putaran pertama hari ini | EN: Fallback to all-time top or most recently played so cards stay informative before first play today
     val fallbackSongs = userData.playCounts.entries
         .sortedByDescending { it.value }
         .mapNotNull { (u, c) -> trackMap[u]?.let { RankedTrackStat(it, c, 0L) } }
@@ -1157,6 +1245,12 @@ private fun computeSpotlightOfTheDay(
     )
 }
 
+/**
+ * [ID] Mengelompokkan statistik lagu berdasarkan album atau artis, menjumlahkan total putar/detik,
+ * menautkan seluruh lagu pustaka terkait, memilih lagu terbaik sebagai sampul, lalu mengurutkan menurun.
+ * [EN] Groups ranked track stats by album or artist, sums plays/seconds, attaches matching library tracks,
+ * picks the highest-ranked track as cover art, and sorts descending by plays then duration.
+ */
 private fun aggregateGroupStats(
     rankedSongs: List<RankedTrackStat>,
     allTracks: List<TrackMetadata>,
@@ -1184,6 +1278,14 @@ private fun aggregateGroupStats(
     }.sortedWith(compareByDescending<RankedGroupStat> { it.plays }.thenByDescending { it.secs })
 }
 
+/**
+ * [ID] Mengagregasi data `DailyListeningBucket` untuk periode Harian, Mingguan, Bulanan, Tahunan, atau Semua:
+ * menyusun titik grafik sesuai periode, menghitung persentase tren vs kemarin, menggabungkan riwayat lama
+ * pada mode Semua, serta menghasilkan peringkat lagu, album, artis, dan genre teratas.
+ * [EN] Aggregates `DailyListeningBucket` data for Daily, Weekly, Monthly, Yearly, or All-Time periods:
+ * builds period-specific chart buckets, computes vs-yesterday trend delta, blends legacy all-time history
+ * in All-Time mode, and produces top track, album, artist, and genre rankings.
+ */
 private fun computePeriodSnapshot(
     period: StatsPeriod,
     tracks: List<TrackMetadata>,
@@ -1205,6 +1307,7 @@ private fun computePeriodSnapshot(
     var vsYesterdayPct: Int? = null
 
     when (period) {
+        // ID: Harian — bandingkan hari ini vs kemarin dan tampilkan grafik 7 hari terakhir dengan sorotan hari ini | EN: Daily — compare today vs yesterday and plot the last 7 days with today highlighted
         StatsPeriod.DAILY -> {
             val todayB = userData.dailyStats[todayKey]
             val yesterdayB = userData.dailyStats[dateKeyDaysAgo(1)]
@@ -1234,6 +1337,7 @@ private fun computePeriodSnapshot(
             }
         }
 
+        // ID: Mingguan — agregasi 7 hari bergulir termasuk hari ini | EN: Weekly — rolling 7-day window including today
         StatsPeriod.WEEKLY -> {
             val keys = (6 downTo 0).map { dateKeyDaysAgo(it) }
             periodBuckets = keys.mapNotNull { userData.dailyStats[it] }
@@ -1256,6 +1360,7 @@ private fun computePeriodSnapshot(
             }
         }
 
+        // ID: Bulanan — agregasi seluruh hari dalam bulan kalender berjalan | EN: Monthly — aggregate all days in the current calendar month
         StatsPeriod.MONTHLY -> {
             val yearMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(todayCal.time)
             val daysInMonth = todayCal.getActualMaximum(Calendar.DAY_OF_MONTH)
@@ -1266,7 +1371,7 @@ private fun computePeriodSnapshot(
             chartTitleId = "Tren Mendengarkan Bulanan (Per Minggu)"
             chartTitleEn = "Monthly Listening Trend (By Week)"
 
-            // Group month days into 4-5 weekly blocks (W1..W5)
+            // ID: Kelompokkan hari dalam bulan ke 4–5 blok mingguan (hari 1–7, 8–14, dst.) | EN: Group month days into 4-5 weekly blocks (days 1-7, 8-14, etc.)
             val weekSums = LongArray(5)
             periodBuckets.forEach { b ->
                 val day = b.dateKey.substringAfterLast("-").toIntOrNull() ?: 1
@@ -1286,6 +1391,7 @@ private fun computePeriodSnapshot(
             }
         }
 
+        // ID: Tahunan — agregasi 12 bulan dalam tahun kalender berjalan | EN: Yearly — aggregate all 12 months in the current calendar year
         StatsPeriod.YEARLY -> {
             val yearPrefix = SimpleDateFormat("yyyy", Locale.US).format(todayCal.time)
             val currentMonthIdx = todayCal.get(Calendar.MONTH)
@@ -1314,6 +1420,7 @@ private fun computePeriodSnapshot(
             }
         }
 
+        // ID: Semua — gabungkan seluruh bucket harian dengan grafik tren 6 bulan terakhir | EN: All-Time — aggregate all daily buckets with a 6-month trend chart
         StatsPeriod.ALL_TIME -> {
             periodBuckets = userData.dailyStats.values.toList()
             totalDays = periodBuckets.size.coerceAtLeast(1)
@@ -1337,6 +1444,7 @@ private fun computePeriodSnapshot(
         }
     }
 
+    // ID: Gabungkan jumlah putar, durasi dengar, dan hari aktif dari seluruh bucket periode terpilih | EN: Merge play counts, listening seconds, and active days across all buckets in the selected period
     val mergedPlays = mutableMapOf<String, Int>()
     val mergedSecs = mutableMapOf<String, Long>()
     var bucketSecsSum = 0L
@@ -1349,7 +1457,7 @@ private fun computePeriodSnapshot(
         b.trackSecs.forEach { (u, s) -> mergedSecs[u] = (mergedSecs[u] ?: 0L) + s }
     }
 
-    // For ALL_TIME, blend legacy playCounts & totalListeningSecs so prior history is never lost
+    // ID: Pada mode ALL_TIME, gabungkan totalListeningSecs & playCounts lama agar riwayat pra-bucket tidak hilang | EN: For ALL_TIME, blend legacy playCounts & totalListeningSecs so prior history is never lost
     val finalListeningSecs = if (period == StatsPeriod.ALL_TIME) {
         max(bucketSecsSum, userData.totalListeningSecs)
     } else {
@@ -1363,6 +1471,7 @@ private fun computePeriodSnapshot(
         }
     }
 
+    // ID: Susun peringkat 15 teratas lagu, album, artis, serta 6 genre teratas berdasarkan jumlah putar dan durasi | EN: Build top 15 ranked songs, albums, artists, and top 6 genres sorted by plays then duration
     val allUris = (mergedPlays.keys + mergedSecs.keys).distinct()
     val rankedTracks = allUris.mapNotNull { u ->
         val t = trackMap[u] ?: return@mapNotNull null

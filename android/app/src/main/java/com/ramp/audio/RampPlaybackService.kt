@@ -48,12 +48,25 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * [ID] Mode pengulangan pemutaran antrean trek.
+ * [EN] Queue playback repeat mode.
+ */
 enum class RepeatMode {
+    /** [ID] Tidak mengulang setelah akhir antrean. | [EN] Do not repeat after the queue ends. */
     OFF,
+    /** [ID] Mengulang seluruh daftar antrean. | [EN] Repeat the entire queue from start. */
     ALL,
+    /** [ID] Mengulang satu trek aktif secara terus-menerus. | [EN] Repeat the current track indefinitely. */
     ONE
 }
 
+/**
+ * [ID] Snapshot state pemutaran audio (immutable) untuk UI Compose via [RampPlaybackService.uiState];
+ * posisi berfrekuensi tinggi dipisah ke [RampPlaybackService.positionFlow] untuk hemat rekomposisi.
+ * [EN] Immutable playback state snapshot observed by Compose UI via [RampPlaybackService.uiState];
+ * high-frequency playback position is separated into [RampPlaybackService.positionFlow].
+ */
 @Immutable
 data class PlaybackUiState(
     val currentTrack: TrackMetadata? = null,
@@ -71,6 +84,17 @@ data class PlaybackUiState(
     val crossfadeSecs: Float = 0.0f
 )
 
+/**
+ * [ID] Foreground Service inti pemutaran audio Hi-Res RAMP pada Android. Mengelola dekoding
+ * native Rust (`AudioDecoder`/Symphonia), streaming `AudioTrack`, antrean/shuffle/repeat/crossfade/
+ * sleep timer/Bit-Perfect, `MediaSessionCompat`, `AudioFocus`, notifikasi `MediaStyle`, serta
+ * deteksi perangkat output aktif (USB DAC, Bluetooth, Wired, Speaker).
+ *
+ * [EN] Core Android Foreground Service for RAMP Hi-Res audio playback. Manages native Rust
+ * decoding (`AudioDecoder`/Symphonia), `AudioTrack` streaming, queue/shuffle/repeat/crossfade/
+ * sleep timer/Bit-Perfect controls, `MediaSessionCompat`, `AudioFocus`, `MediaStyle` notifications,
+ * and active output device detection (USB DAC, Bluetooth, Wired, Speaker).
+ */
 class RampPlaybackService : Service() {
 
     companion object {
@@ -80,14 +104,21 @@ class RampPlaybackService : Service() {
         private const val ACTION_NEXT = "com.ramp.audio.ACTION_NEXT"
         private const val ACTION_PREV = "com.ramp.audio.ACTION_PREV"
 
+        /** [ID] StateFlow utama status pemutaran UI. | [EN] Primary playback UI StateFlow. */
         private val _uiState = MutableStateFlow(PlaybackUiState())
         val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
+        /** [ID] StateFlow posisi pemutaran (ms) yang diperbarui ~80 ms sekali. | [EN] Playback position StateFlow (ms) updated every ~80 ms. */
         private val _positionMs = MutableStateFlow(0L)
         val positionFlow: StateFlow<Long> = _positionMs.asStateFlow()
     }
 
+    /**
+     * [ID] Binder lokal agar Activity dapat mengakses instance [RampPlaybackService] secara langsung.
+     * [EN] Local Binder allowing bound Activities to access this [RampPlaybackService] instance directly.
+     */
     inner class LocalBinder : Binder() {
+        /** [ID] Mengembalikan instance service aktif. | [EN] Returns the active service instance. */
         fun getService(): RampPlaybackService = this@RampPlaybackService
     }
 
@@ -100,6 +131,7 @@ class RampPlaybackService : Service() {
     private var currentIndex: Int = -1
     private var currentCoverBitmap: Bitmap? = null
 
+    // ID: Konfigurasi pemutaran lintas-thread (volatile agar langsung terbaca RAMP-AudioThread) | EN: Cross-thread playback config (volatile for immediate visibility on RAMP-AudioThread)
     private var outputConfig: AudioOutputConfig = AudioOutputConfig()
     @Volatile private var audioFocusMode: AudioFocusMode = AudioFocusMode.PAUSE
     @Volatile private var bitPerfectMode: Boolean = false
@@ -111,11 +143,13 @@ class RampPlaybackService : Service() {
     private var audioTrack: AudioTrack? = null
     private var playbackThread: Thread? = null
 
+    // ID: Primitif sinkronisasi atomik & monitor kunci antara UI dan thread audio | EN: Atomic synchronization flags & monitor lock coordinating UI and audio threads
     private val isPlayingFlag = AtomicBoolean(false)
     private val isStoppedFlag = AtomicBoolean(true)
     private val pendingSeekMs = AtomicLong(-1L)
     private val decoderLock = Any()
 
+    // ID: Penjadwal hitungan mundur sleep timer (tick 1 detik di Main Looper) | EN: Sleep-timer countdown ticker (1-second interval on Main Looper)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sleepEndAtMs: Long = 0L
     private val sleepTicker = object : Runnable {
@@ -133,6 +167,7 @@ class RampPlaybackService : Service() {
         }
     }
 
+    // ID: BroadcastReceiver untuk jeda otomatis saat headset/DAC/Bluetooth terputus | EN: BroadcastReceiver pausing playback automatically when headset/DAC/BT disconnects
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
@@ -141,11 +176,13 @@ class RampPlaybackService : Service() {
         }
     }
 
+    // ID: Pendengar perubahan AudioFocus sistem sesuai [AudioFocusMode] pengguna | EN: System AudioFocus change listener honoring user's [AudioFocusMode]
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         if (audioFocusMode == AudioFocusMode.IGNORE) return@OnAudioFocusChangeListener
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> pause()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // ID: Turunkan volume ke 25% pada mode DUCK; selain itu jeda sementara | EN: Duck volume to 25% in DUCK mode; otherwise pause temporarily
                 if (audioFocusMode == AudioFocusMode.DUCK) {
                     synchronized(decoderLock) { audioTrack?.setVolume(0.25f) }
                 } else {
@@ -160,17 +197,25 @@ class RampPlaybackService : Service() {
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                // ID: Pulihkan volume penuh & lanjutkan putar saat fokus kembali | EN: Restore full volume & resume playback when focus is regained
                 synchronized(decoderLock) { audioTrack?.setVolume(1.0f) }
                 if (!isPlayingFlag.get()) resume()
             }
         }
     }
 
+    /**
+     * [ID] Menginisialisasi `AudioManager`, kanal notifikasi, preferensi tersimpan,
+     * `MediaSessionCompat` (kontrol lockscreen/Bluetooth), dan `noisyReceiver`.
+     * [EN] Initializes `AudioManager`, notification channel, persisted user preferences,
+     * `MediaSessionCompat` (lockscreen/Bluetooth controls), and `noisyReceiver`.
+     */
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
 
+        // ID: Muat preferensi tersimpan agar konfigurasi engine langsung sinkron | EN: Load saved preferences so engine configuration matches on startup
         val saved = UserDataStore.load(this)
         outputConfig = saved.outputConfig
         audioFocusMode = saved.audioFocusMode
@@ -183,6 +228,7 @@ class RampPlaybackService : Service() {
             crossfadeSecs = crossfadeSecs
         )
 
+        // ID: Daftarkan MediaSessionCompat untuk kontrol lockscreen, Bluetooth AVRCP & sistem | EN: Register MediaSessionCompat for lockscreen, Bluetooth AVRCP & system media controls
         mediaSession = MediaSessionCompat(this, "RAMP_MEDIA_SESSION").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = resume()
@@ -198,8 +244,13 @@ class RampPlaybackService : Service() {
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
     }
 
+    /** [ID] Mengembalikan [LocalBinder] ke klien terikat. | [EN] Returns [LocalBinder] to bound clients. */
     override fun onBind(intent: Intent?): IBinder = binder
 
+    /**
+     * [ID] Menangani aksi kontrol media dari notifikasi dan `MediaButtonReceiver`.
+     * [EN] Handles media control actions from notification buttons and `MediaButtonReceiver`.
+     */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         MediaButtonReceiver.handleIntent(mediaSession, intent)
         when (intent?.action) {
@@ -210,6 +261,7 @@ class RampPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    /** [ID] Menyinkronkan seluruh parameter engine dari [UserAppData]. | [EN] Syncs all playback engine parameters from [UserAppData]. */
     fun syncFromUserData(data: UserAppData) {
         outputConfig = data.outputConfig
         audioFocusMode = data.audioFocusMode
@@ -223,10 +275,17 @@ class RampPlaybackService : Service() {
         )
     }
 
+    /** [ID] Mengatur kebijakan respons kehilangan AudioFocus. | [EN] Updates the AudioFocus loss handling policy. */
     fun setAudioFocusMode(mode: AudioFocusMode) {
         audioFocusMode = mode
     }
 
+    /**
+     * [ID] Mengaktifkan/menonaktifkan mode Bit-Perfect; saat aktif, DSP/EQ di-bypass dan
+     * `AudioTrack` dibuka ulang pada posisi saat ini dengan sample rate native.
+     * [EN] Toggles Bit-Perfect mode; when enabled, disables DSP/EQ and reopens `AudioTrack`
+     * at the current position locked to the track's native sample rate.
+     */
     fun setBitPerfectMode(enabled: Boolean) {
         val changed = bitPerfectMode != enabled
         bitPerfectMode = enabled
@@ -243,6 +302,10 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Memperbarui konfigurasi output audio; membuka ulang engine di posisi terakhir bila berubah.
+     * [EN] Updates audio output configuration and rebuilds the active engine at the current position if changed.
+     */
     fun updateOutputConfig(config: AudioOutputConfig) {
         val changed = config != outputConfig
         outputConfig = config
@@ -253,6 +316,7 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /** [ID] Mengatur kecepatan pemutaran (`0.5x..2.0x`) pada `AudioTrack`. | [EN] Sets playback speed (`0.5x..2.0x`) on `AudioTrack`. */
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         playbackSpeed = clamped
@@ -263,16 +327,19 @@ class RampPlaybackService : Service() {
         updateMediaSessionPlaybackState()
     }
 
+    /** [ID] Mengatur durasi pudarsilang/crossfade (`0..12` detik). | [EN] Sets crossfade duration (`0..12` seconds). */
     fun setCrossfadeSecs(secs: Float) {
         val clamped = secs.coerceIn(0f, 12f)
         crossfadeSecs = clamped
         _uiState.value = _uiState.value.copy(crossfadeSecs = clamped)
     }
 
+    /** [ID] Mengaktifkan/menonaktifkan micro fade-in anti-pop. | [EN] Enables or disables anti-pop micro fade-in. */
     fun setMicroFadeIn(enabled: Boolean) {
         microFadeIn = enabled
     }
 
+    /** [ID] Memuat ulang cover art trek aktif ke MediaSession dan notifikasi. | [EN] Reloads current track cover art into MediaSession and notification. */
     fun refreshCurrentTrackCover() {
         val track = _uiState.value.currentTrack ?: return
         currentCoverBitmap = loadNotificationCoverBitmap(track)
@@ -280,6 +347,7 @@ class RampPlaybackService : Service() {
         updateSessionAndNotification()
     }
 
+    /** [ID] Mengganti antrean dengan [tracks] dan langsung memutar dari [startIndex]. | [EN] Replaces the queue with [tracks] and starts playback at [startIndex]. */
     fun playQueue(tracks: List<TrackMetadata>, startIndex: Int) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         queue = tracks.toList()
@@ -287,6 +355,10 @@ class RampPlaybackService : Service() {
         startTrackAt(currentIndex, initialSeekMs = 0L, autoPlay = true)
     }
 
+    /**
+     * [ID] Memulihkan sesi pemutaran terakhir pada [positionMs] dalam keadaan terjeda jika belum ada trek aktif.
+     * [EN] Restores a previous playback session at [positionMs] in paused state if no track is currently loaded.
+     */
     fun prepareRestoredTrack(tracks: List<TrackMetadata>, startIndex: Int, positionMs: Long) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         if (_uiState.value.currentTrack != null) return
@@ -295,16 +367,19 @@ class RampPlaybackService : Service() {
         startTrackAt(currentIndex, initialSeekMs = positionMs, autoPlay = false)
     }
 
+    /** [ID] Melompat dan memutar trek pada indeks [index] di antrean aktif. | [EN] Jumps to and plays the track at queue [index]. */
     fun jumpToQueueIndex(index: Int) {
         if (index !in queue.indices) return
         currentIndex = index
         startTrackAt(index, initialSeekMs = 0L, autoPlay = true)
     }
 
+    /** [ID] Menyisipkan satu [track] tepat setelah trek aktif. | [EN] Inserts a single [track] immediately after the current track. */
     fun playNextInQueue(track: TrackMetadata) {
         playNextBatch(listOf(track))
     }
 
+    /** [ID] Menyisipkan daftar [tracks] tepat setelah trek aktif (atau memulai antrean jika kosong). | [EN] Inserts [tracks] right after the current track (or starts a new queue if empty). */
     fun playNextBatch(tracks: List<TrackMetadata>) {
         if (tracks.isEmpty()) return
         if (queue.isEmpty() || currentIndex !in queue.indices) {
@@ -318,6 +393,7 @@ class RampPlaybackService : Service() {
         _uiState.value = _uiState.value.copy(queue = queue, queueSize = queue.size)
     }
 
+    /** [ID] Menambahkan daftar [tracks] ke akhir antrean aktif. | [EN] Appends [tracks] to the end of the active queue. */
     fun enqueueTracks(tracks: List<TrackMetadata>) {
         if (tracks.isEmpty()) return
         if (queue.isEmpty() || currentIndex !in queue.indices) {
@@ -330,6 +406,7 @@ class RampPlaybackService : Service() {
         _uiState.value = _uiState.value.copy(queue = queue, queueSize = queue.size)
     }
 
+    /** [ID] Menyetel sleep timer selama [minutes] menit (`<= 0` membatalkan timer). | [EN] Configures sleep timer for [minutes] (`<= 0` cancels). */
     fun setSleepTimer(minutes: Int) {
         mainHandler.removeCallbacks(sleepTicker)
         if (minutes <= 0) {
@@ -343,10 +420,17 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /** [ID] Mengubah status antara putar dan jeda. | [EN] Toggles between play and pause states. */
     fun togglePlayPause() {
         if (isPlayingFlag.get()) pause() else resume()
     }
 
+    /**
+     * [ID] Melanjutkan pemutaran setelah memperoleh AudioFocus, memicu micro fade-in,
+     * menjalankan `AudioTrack`, dan masuk ke mode Foreground Service dengan notifikasi aktif.
+     * [EN] Resumes playback after acquiring AudioFocus, triggering micro fade-in, starting
+     * `AudioTrack`, and promoting the service to foreground with an active media notification.
+     */
     fun resume() {
         if (decoder == null) return
         if (!requestAudioFocus()) return
@@ -361,6 +445,7 @@ class RampPlaybackService : Service() {
         updateSessionAndNotification()
     }
 
+    /** [ID] Menjeda `AudioTrack` dan menyelaraskan MediaSession serta notifikasi. | [EN] Pauses `AudioTrack` and updates MediaSession and notification. */
     fun pause() {
         isPlayingFlag.set(false)
         synchronized(decoderLock) {
@@ -372,11 +457,13 @@ class RampPlaybackService : Service() {
         updateSessionAndNotification()
     }
 
+    /** [ID] Mengaktifkan/menonaktifkan mode acak (shuffle). | [EN] Toggles shuffle mode. */
     fun toggleShuffle() {
         val next = !_uiState.value.shuffleEnabled
         _uiState.value = _uiState.value.copy(shuffleEnabled = next)
     }
 
+    /** [ID] Mengganti mode repeat secara siklik: `OFF -> ALL -> ONE -> OFF`. | [EN] Cycles repeat mode: `OFF -> ALL -> ONE -> OFF`. */
     fun cycleRepeatMode() {
         val next = when (_uiState.value.repeatMode) {
             RepeatMode.OFF -> RepeatMode.ALL
@@ -386,6 +473,7 @@ class RampPlaybackService : Service() {
         _uiState.value = _uiState.value.copy(repeatMode = next)
     }
 
+    /** [ID] Pindah ke trek berikutnya (indeks acak unik jika shuffle aktif). | [EN] Skips to the next track (unique random index when shuffle is enabled). */
     fun skipNext() {
         if (queue.isEmpty()) return
         val state = _uiState.value
@@ -402,6 +490,10 @@ class RampPlaybackService : Service() {
         startTrackAt(next, initialSeekMs = 0L, autoPlay = true)
     }
 
+    /**
+     * [ID] Menentukan aksi saat trek mencapai EOF sesuai [RepeatMode], shuffle, dan sisa antrean.
+     * [EN] Handles automatic end-of-track (EOF) transitions according to [RepeatMode], shuffle, and queue position.
+     */
     private fun handleTrackEnded() {
         if (queue.isEmpty()) return
         val state = _uiState.value
@@ -423,6 +515,10 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Kembali ke trek sebelumnya, atau ulang dari `0 ms` bila posisi saat ini melewati 3 detik.
+     * [EN] Skips to the previous track, or restarts from `0 ms` if current playback position exceeds 3 seconds.
+     */
     fun skipPrevious() {
         if (queue.isEmpty()) return
         if (_positionMs.value > 3_000L) {
@@ -434,6 +530,10 @@ class RampPlaybackService : Service() {
         startTrackAt(prev, initialSeekMs = 0L, autoPlay = true)
     }
 
+    /**
+     * [ID] Menjadwalkan seek ke [positionMs] secara atomik via [pendingSeekMs] untuk diproses aman di thread audio.
+     * [EN] Schedules an asynchronous seek to [positionMs] via [pendingSeekMs] to be executed safely on the audio thread.
+     */
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceIn(0L, _uiState.value.durationMs.coerceAtLeast(0L))
         pendingSeekMs.set(clamped)
@@ -442,6 +542,7 @@ class RampPlaybackService : Service() {
         updateMediaSessionPlaybackState()
     }
 
+    /** [ID] Menghentikan engine audio, mereset UI state, dan menghentikan Foreground Service. | [EN] Stops the audio engine, resets UI state, and stops the Foreground Service. */
     fun stopPlayback() {
         stopAudioEngine()
         isPlayingFlag.set(false)
@@ -451,6 +552,12 @@ class RampPlaybackService : Service() {
         stopSelf()
     }
 
+    /**
+     * [ID] Menentukan format encoding PCM output berdasarkan preferensi pengguna dan tier kualitas trek
+     * (`AUTO`: Hi-Res >= 24-bit/48 kHz memakai `PCM_FLOAT32`; `PCM_24` memakai `PCM24_PACKED` pada Android 12+).
+     * [EN] Resolves output PCM encoding from user preference and track quality tier
+     * (`AUTO`: Hi-Res >= 24-bit/48 kHz uses `PCM_FLOAT32`; `PCM_24` uses `PCM24_PACKED` on Android 12+).
+     */
     private fun resolveOutputEncoding(track: TrackMetadata): OutputEncoding {
         return when (outputConfig.encoding) {
             OutputEncodingPref.AUTO -> {
@@ -471,6 +578,7 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /** [ID] Memetakan [OutputEncoding] Rust ke konstanta `AudioFormat.ENCODING_*` Android. | [EN] Maps Rust [OutputEncoding] to Android `AudioFormat.ENCODING_*` constants. */
     private fun androidEncodingConst(enc: OutputEncoding): Int = when (enc) {
         OutputEncoding.PCM16 -> AudioFormat.ENCODING_PCM_16BIT
         OutputEncoding.PCM24_PACKED ->
@@ -479,12 +587,19 @@ class RampPlaybackService : Service() {
         OutputEncoding.PCM_FLOAT32 -> AudioFormat.ENCODING_PCM_FLOAT
     }
 
+    /** [ID] Mengembalikan label tampilan ringkas untuk encoding aktif. | [EN] Returns a human-readable label for the active encoding. */
     private fun encodingDisplayName(enc: OutputEncoding): String = when (enc) {
         OutputEncoding.PCM16 -> "16-bit PCM"
         OutputEncoding.PCM24_PACKED -> "24-bit Packed"
         OutputEncoding.PCM_FLOAT32 -> "32-bit Float"
     }
 
+    /**
+     * [ID] Membuat `AudioTrack` mode streaming dengan fallback berjenjang (pilihan encoding/perf ->
+     * tanpa perf khusus -> Float32 -> PCM16 -> PCM16 48 kHz -> jaminan akhir PCM16 44.1 kHz).
+     * [EN] Creates a streaming `AudioTrack` with tiered fallback (preferred encoding/perf -> default
+     * perf -> Float32 -> PCM16 -> PCM16 48 kHz -> guaranteed PCM16 44.1 kHz fallback).
+     */
     private fun createAudioTrackWithFallback(
         sampleRate: Int,
         channels: Int,
@@ -496,6 +611,7 @@ class RampPlaybackService : Service() {
             BufferPerfPref.POWER_SAVING -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) AudioTrack.PERFORMANCE_MODE_POWER_SAVING else 0
             BufferPerfPref.STANDARD -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) AudioTrack.PERFORMANCE_MODE_NONE else 0
         }
+        // ID: Daftar kandidat konfigurasi dari ideal hingga paling kompatibel | EN: Candidate configurations ordered from ideal to most compatible
         val attempts = listOf(
             Triple(desiredEncoding, sampleRate, desiredPerf),
             Triple(desiredEncoding, sampleRate, 0),
@@ -509,6 +625,7 @@ class RampPlaybackService : Service() {
                 val androidEnc = androidEncodingConst(enc)
                 val minBuf = AudioTrack.getMinBufferSize(sr, channelConfig, androidEnc)
                 if (minBuf <= 0) continue
+                // ID: Pengali ukuran buffer (Low-Latency 1x, Standard 2x, Power-Saving 4x) | EN: Buffer size multiplier (Low-Latency 1x, Standard 2x, Power-Saving 4x)
                 val mult = when (outputConfig.performance) {
                     BufferPerfPref.LOW_LATENCY -> 1
                     BufferPerfPref.STANDARD -> 2
@@ -545,7 +662,7 @@ class RampPlaybackService : Service() {
             }
         }
 
-        // Guaranteed fallback
+        // ID: Jaminan fallback terakhir (44.1 kHz, 16-bit PCM) bila semua kandidat ditolak HAL | EN: Guaranteed final fallback (44.1 kHz, 16-bit PCM) if all attempts fail
         val minBuf = AudioTrack.getMinBufferSize(44_100, channelConfig, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(16_384)
         val fallback = AudioTrack.Builder()
             .setAudioAttributes(
@@ -567,14 +684,24 @@ class RampPlaybackService : Service() {
         return Triple(fallback, OutputEncoding.PCM16, 44_100)
     }
 
+    /**
+     * [ID] Memuat trek pada [index], membuka FD ke dekoder Rust (`AudioDecoder.openFd`),
+     * membangun `AudioTrack`, menghitung telemetri/perangkat output, dan menjalankan loop pemutaran
+     * real-time pada thread `RAMP-AudioThread` berprioritas `THREAD_PRIORITY_AUDIO`.
+     * [EN] Loads track at [index], opens its FD in the Rust `AudioDecoder`, initializes `AudioTrack`,
+     * computes output telemetry/device info, and launches the real-time `RAMP-AudioThread` loop
+     * at `THREAD_PRIORITY_AUDIO`.
+     */
     private fun startTrackAt(index: Int, initialSeekMs: Long, autoPlay: Boolean) {
         val track = queue.getOrNull(index) ?: return
         stopAudioEngine()
 
         if (autoPlay && !requestAudioFocus()) return
 
+        // ID: Terapkan gain normalisasi ReplayGain trek & album ke DSP Rust | EN: Apply per-track & album ReplayGain offsets to Rust DSP
         setActiveTrackReplayGain(track.rgTrackGainDb, track.rgAlbumGainDb)
 
+        // ID: Buka FD baca dan serahkan kepemilikannya ke dekoder native Rust | EN: Open read-only FD and transfer ownership to native Rust decoder
         val pfd = try {
             contentResolver.openFileDescriptor(Uri.parse(track.uri), "r")
         } catch (_: Exception) {
@@ -591,6 +718,7 @@ class RampPlaybackService : Service() {
             openedDecoder.seekMs(initialSeekMs.toULong())
         }
 
+        // ID: Kunci sample rate native saat mode Bit-Perfect atau NATIVE aktif | EN: Lock native sample rate when Bit-Perfect or NATIVE mode is active
         val srcRate = openedDecoder.sampleRate().toInt().coerceAtLeast(8_000)
         val channels = openedDecoder.channels().toInt().coerceIn(1, 2)
         val durationMs = openedDecoder.durationMs().toLong().coerceAtLeast(track.durationMs.toLong())
@@ -607,9 +735,10 @@ class RampPlaybackService : Service() {
             desiredEncoding = desiredEncoding
         )
 
+        // ID: Paksa kecepatan 1.0x saat Bit-Perfect agar bebas time-stretcher | EN: Force 1.0x speed in Bit-Perfect mode to bypass time-stretching
         applyPlaybackSpeed(newTrack, if (bitPerfectMode) 1.0f else playbackSpeed)
 
-        // Decode cover art for lockscreen / notification
+        // ID: Dekode cover art (<= 512px) untuk lockscreen & notifikasi | EN: Decode cover art (<= 512px) for lockscreen & notification
         currentCoverBitmap = loadNotificationCoverBitmap(track)
 
         synchronized(decoderLock) {
@@ -621,6 +750,7 @@ class RampPlaybackService : Service() {
         isPlayingFlag.set(autoPlay)
         pendingSeekMs.set(-1L)
 
+        // ID: Hitung buffer, estimasi latensi (ms), dan deteksi perangkat output | EN: Compute buffer metrics, estimated latency (ms), and active output device
         val bytesPerFrame = channels * when (activeEncoding) {
             OutputEncoding.PCM16 -> 2
             OutputEncoding.PCM24_PACKED -> 3
@@ -663,8 +793,10 @@ class RampPlaybackService : Service() {
         updateMediaSessionMetadata(track, durationMs, currentCoverBitmap)
         updateMediaSessionPlaybackState()
 
+        // ID: 0 = tanpa resampling di Rust; selain itu Rust meresample ke target Hz | EN: 0 = no Rust resampling; otherwise Rust resamples to target Hz
         val resampleParam = if (activeSampleRate == srcRate) 0u else activeSampleRate.toUInt()
 
+        // ID: Loop pemutaran AudioTrack real-time pada thread prioritas audio | EN: Real-time AudioTrack playback loop on high-priority audio thread
         playbackThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             var lastUiUpdate = 0L
@@ -673,6 +805,7 @@ class RampPlaybackService : Service() {
             var crossfadeTriggered = false
 
             while (!isStoppedFlag.get()) {
+                // ID: 1. Tangani seek tertunda: seek dekoder & flush buffer AudioTrack | EN: 1. Handle pending seek: reposition decoder & flush AudioTrack
                 val seekTarget = pendingSeekMs.getAndSet(-1L)
                 if (seekTarget >= 0L) {
                     synchronized(decoderLock) {
@@ -683,6 +816,7 @@ class RampPlaybackService : Service() {
                     crossfadeTriggered = false
                 }
 
+                // ID: 2. Tidur 25 ms saat dijeda agar hemat CPU namun responsif | EN: 2. Sleep 25 ms while paused to save CPU while staying responsive
                 if (!isPlayingFlag.get()) {
                     try {
                         Thread.sleep(25)
@@ -692,6 +826,7 @@ class RampPlaybackService : Service() {
                     continue
                 }
 
+                // ID: 3. Baca 1024 frame PCM terenkode dari pipeline DSP/resampler Rust | EN: 3. Read 1024 encoded PCM frames from Rust DSP/resampler pipeline
                 val pcmBytes: ByteArray
                 val posMs: Long
                 val isEof: Boolean
@@ -702,7 +837,7 @@ class RampPlaybackService : Service() {
                     isEof = dec.isEof()
                 }
 
-                // Smooth crossfade volume ramp if configured
+                // ID: 4. Terapkan amplop volume crossfade (fade-in awal & fade-out akhir) | EN: 4. Apply smooth crossfade volume ramp (intro fade-in & outro fade-out)
                 val cfMs = (crossfadeSecs * 1000f).toLong()
                 if (cfMs > 0L && durationMs > cfMs * 2) {
                     val trackOut = audioTrack
@@ -721,6 +856,7 @@ class RampPlaybackService : Service() {
                     }
                 }
 
+                // ID: 5. Tulis PCM blocking ke AudioTrack (Float32 Little-Endian vs byte) | EN: 5. Write PCM blocking to AudioTrack (Little-Endian FloatArray vs byte array)
                 if (pcmBytes.isNotEmpty()) {
                     val trackOut = audioTrack
                     if (trackOut != null && trackOut.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -739,6 +875,7 @@ class RampPlaybackService : Service() {
                     }
                 }
 
+                // ID: 6. Throttle update posisi UI (>= 80 ms) & sinkronisasi MediaSession (>= 5 dtk) | EN: 6. Throttle UI position updates (>= 80 ms) & MediaSession sync (>= 5 s)
                 val now = System.currentTimeMillis()
                 if (now - lastUiUpdate >= 80L) {
                     lastUiUpdate = now
@@ -749,6 +886,7 @@ class RampPlaybackService : Service() {
                     }
                 }
 
+                // ID: 7. Tangani transisi akhir trek (EOF) pada Main Looper | EN: 7. Dispatch end-of-track (EOF) transition on the Main Looper
                 if (isEof && pcmBytes.isEmpty()) {
                     mainHandler.post { handleTrackEnded() }
                     break
@@ -757,6 +895,12 @@ class RampPlaybackService : Service() {
         }, "RAMP-AudioThread").apply { start() }
     }
 
+    /**
+     * [ID] Mendeteksi nama dan jenis perangkat output audio aktif: memprioritaskan `track.routedDevice`,
+     * lalu fallback ke daftar perangkat `AudioManager` (USB DAC -> Bluetooth A2DP/BLE -> Wired -> Speaker).
+     * [EN] Detects active audio output device name and category: prefers `track.routedDevice`,
+     * falling back to `AudioManager` outputs (USB DAC -> Bluetooth A2DP/BLE -> Wired -> Speaker).
+     */
     private fun detectActiveOutputDevice(track: AudioTrack?): Pair<String, String> {
         return try {
             val routed = track?.routedDevice
@@ -796,6 +940,12 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Menerapkan kecepatan pemutaran [speed] via `PlaybackParams` (menghindari pemanggilan
+     * redundan saat kecepatan sudah 1.0x agar jalur audio tetap bersih).
+     * [EN] Applies playback [speed] via `PlaybackParams`, skipping redundant `1.0f` updates to
+     * keep the output path clean.
+     */
     private fun applyPlaybackSpeed(track: AudioTrack, speed: Float) {
         if (kotlin.math.abs(speed - 1.0f) < 0.01f) {
             try {
@@ -812,12 +962,19 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Memuat bitmap sampul album (prioritas sampul kustom -> ekstraksi FD Rust) dengan
+     * downsampling `inSampleSize` agar dimensi <= 512 px untuk notifikasi & lockscreen.
+     * [EN] Loads album cover bitmap (custom cover first, then Rust FD tag extraction) with
+     * power-of-two `inSampleSize` downsampling to <= 512 px for notifications & lockscreen.
+     */
     private fun loadNotificationCoverBitmap(track: TrackMetadata): Bitmap? {
         return try {
             val customBytes = OnlineServices.loadCustomCoverBytes(this, track.uri)
             val bytes = customBytes ?: contentResolver.openFileDescriptor(Uri.parse(track.uri), "r")?.use { pfd ->
                 extractCoverArtFromFd(pfd.detachFd(), track.fileName)
             } ?: return null
+            // ID: Cek dimensi asli dulu lalu hitung faktor inSampleSize pangkat 2 | EN: Probe image bounds first and compute power-of-two inSampleSize
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
@@ -831,6 +988,10 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Menghentikan `RAMP-AudioThread` (`join(400)`) serta merilis `AudioTrack` dan dekoder Rust secara aman.
+     * [EN] Gracefully stops `RAMP-AudioThread` (`join(400)`) and releases `AudioTrack` and Rust decoder under [decoderLock].
+     */
     private fun stopAudioEngine() {
         isStoppedFlag.set(true)
         isPlayingFlag.set(false)
@@ -850,6 +1011,10 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Meminta `AUDIOFOCUS_GAIN` pemutaran musik ke `AudioManager`; mengembalikan `true` jika diberikan.
+     * [EN] Requests music `AUDIOFOCUS_GAIN` from `AudioManager`; returns `true` when granted.
+     */
     private fun requestAudioFocus(): Boolean {
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
@@ -864,6 +1029,7 @@ class RampPlaybackService : Service() {
         return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
+    /** [ID] Menyelaraskan status putar pada UI state, `MediaSessionCompat`, dan notifikasi. | [EN] Syncs playing state across UI state, `MediaSessionCompat`, and notification. */
     private fun updateSessionAndNotification() {
         val track = _uiState.value.currentTrack ?: return
         val playing = isPlayingFlag.get()
@@ -873,6 +1039,7 @@ class RampPlaybackService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(track, playing))
     }
 
+    /** [ID] Mempublikasikan metadata trek & sampul ke `MediaSessionCompat`. | [EN] Publishes track metadata and album art to `MediaSessionCompat`. */
     private fun updateMediaSessionMetadata(track: TrackMetadata, durationMs: Long, art: Bitmap?) {
         val builder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track.title)
@@ -885,6 +1052,7 @@ class RampPlaybackService : Service() {
         mediaSession.setMetadata(builder.build())
     }
 
+    /** [ID] Mempublikasikan status putar/jeda, posisi, kecepatan & aksi yang didukung ke `MediaSessionCompat`. | [EN] Publishes play/pause state, position, speed & supported actions to `MediaSessionCompat`. */
     private fun updateMediaSessionPlaybackState() {
         val stateCode = if (isPlayingFlag.get()) {
             PlaybackStateCompat.STATE_PLAYING
@@ -906,6 +1074,10 @@ class RampPlaybackService : Service() {
         mediaSession.setPlaybackState(state)
     }
 
+    /**
+     * [ID] Membangun notifikasi `MediaStyle` terhubung ke `MediaSessionCompat` dengan tombol Previous, Play/Pause, dan Next.
+     * [EN] Builds a `MediaStyle` notification linked to `MediaSessionCompat` with Previous, Play/Pause, and Next controls.
+     */
     private fun buildNotification(track: TrackMetadata, isPlaying: Boolean): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -940,6 +1112,7 @@ class RampPlaybackService : Service() {
         return builder.build()
     }
 
+    /** [ID] Membuat `PendingIntent` menuju [RampPlaybackService] untuk tombol notifikasi. | [EN] Creates a service `PendingIntent` for notification action buttons. */
     private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
         val intent = Intent(this, RampPlaybackService::class.java).apply { this.action = action }
         return PendingIntent.getService(
@@ -950,6 +1123,7 @@ class RampPlaybackService : Service() {
         )
     }
 
+    /** [ID] Membuat kanal notifikasi `IMPORTANCE_LOW` untuk Android 8.0+ (API 26). | [EN] Registers a low-importance notification channel on Android 8.0+ (API 26). */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -964,6 +1138,12 @@ class RampPlaybackService : Service() {
         }
     }
 
+    /**
+     * [ID] Membersihkan sumber daya saat service dihentikan: batalkan sleep timer, hentikan engine,
+     * lepas `noisyReceiver`, lepaskan AudioFocus, dan rilis `MediaSessionCompat`.
+     * [EN] Cleans up service resources on destroy: cancels sleep timer, stops audio engine,
+     * unregisters `noisyReceiver`, abandons AudioFocus, and releases `MediaSessionCompat`.
+     */
     override fun onDestroy() {
         mainHandler.removeCallbacks(sleepTicker)
         stopAudioEngine()
