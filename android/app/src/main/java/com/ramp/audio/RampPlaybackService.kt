@@ -146,6 +146,8 @@ class RampPlaybackService : Service() {
     // ID: Primitif sinkronisasi atomik & monitor kunci antara UI dan thread audio | EN: Atomic synchronization flags & monitor lock coordinating UI and audio threads
     private val isPlayingFlag = AtomicBoolean(false)
     private val isStoppedFlag = AtomicBoolean(true)
+    private val resumeOnFocusGain = AtomicBoolean(false)
+    private val hasAudioFocus = AtomicBoolean(false)
     private val pendingSeekMs = AtomicLong(-1L)
     private val decoderLock = Any()
 
@@ -176,30 +178,50 @@ class RampPlaybackService : Service() {
         }
     }
 
-    // ID: Pendengar perubahan AudioFocus sistem sesuai [AudioFocusMode] pengguna | EN: System AudioFocus change listener honoring user's [AudioFocusMode]
+    // ID: Pendengar perubahan AudioFocus sistem sesuai [AudioFocusMode]; hanya lanjut putar bila sebelumnya benar-benar sedang bermain | EN: System AudioFocus change listener honoring [AudioFocusMode]; only resumes if playback was actively running prior to transient interruption
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         if (audioFocusMode == AudioFocusMode.IGNORE) return@OnAudioFocusChangeListener
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> pause()
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                // ID: Kehilangan fokus permanen; batalkan niat auto-resume dan lepas fokus | EN: Permanent focus loss; clear auto-resume intent and abandon focus
+                resumeOnFocusGain.set(false)
+                pauseInternal(abandonFocus = true)
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // ID: Turunkan volume ke 25% pada mode DUCK; selain itu jeda sementara | EN: Duck volume to 25% in DUCK mode; otherwise pause temporarily
+                // ID: Interupsi sementara (telepon/alarm); jangan tandai auto-resume jika sedang terjeda | EN: Transient interruption (phone call/alarm); never arm auto-resume if already paused
+                if (!isPlayingFlag.get()) {
+                    resumeOnFocusGain.set(false)
+                    return@OnAudioFocusChangeListener
+                }
                 if (audioFocusMode == AudioFocusMode.DUCK) {
                     synchronized(decoderLock) { audioTrack?.setVolume(0.25f) }
                 } else {
-                    pause()
+                    resumeOnFocusGain.set(true)
+                    pauseInternal(abandonFocus = false)
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (!isPlayingFlag.get()) {
+                    resumeOnFocusGain.set(false)
+                    return@OnAudioFocusChangeListener
+                }
                 if (audioFocusMode == AudioFocusMode.PAUSE) {
-                    pause()
+                    resumeOnFocusGain.set(true)
+                    pauseInternal(abandonFocus = false)
                 } else {
                     synchronized(decoderLock) { audioTrack?.setVolume(0.25f) }
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                // ID: Pulihkan volume penuh & lanjutkan putar saat fokus kembali | EN: Restore full volume & resume playback when focus is regained
+                // ID: Pulihkan volume penuh; HANYA lanjutkan putar jika sebelumnya dijeda akibat interupsi transient | EN: Restore full volume; ONLY resume playback if paused due to a transient focus loss
                 synchronized(decoderLock) { audioTrack?.setVolume(1.0f) }
-                if (!isPlayingFlag.get()) resume()
+                if (resumeOnFocusGain.compareAndSet(true, false) &&
+                    decoder != null &&
+                    !isStoppedFlag.get() &&
+                    !isPlayingFlag.get()
+                ) {
+                    resume()
+                }
             }
         }
     }
@@ -238,7 +260,8 @@ class RampPlaybackService : Service() {
                 override fun onSeekTo(pos: Long) = seekTo(pos)
                 override fun onStop() = stopPlayback()
             })
-            isActive = true
+            // ID: Jangan aktifkan MediaSession sebelum pengguna benar-benar memutar audio | EN: Keep MediaSession inactive until playback actually starts
+            isActive = false
         }
 
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
@@ -259,6 +282,19 @@ class RampPlaybackService : Service() {
             ACTION_PREV -> skipPrevious()
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * [ID] Menghentikan service secara bersih ketika pengguna menutup aplikasi dari Recent Apps
+     * dalam keadaan tidak sedang memutar musik, sehingga tidak terbangun oleh event sistem.
+     * [EN] Cleanly shuts down the service when the user swipes the app away from Recents while
+     * playback is paused/idle, preventing unintended background wake-ups from system events.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!isPlayingFlag.get()) {
+            stopPlayback()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     /** [ID] Menyinkronkan seluruh parameter engine dari [UserAppData]. | [EN] Syncs all playback engine parameters from [UserAppData]. */
@@ -432,10 +468,13 @@ class RampPlaybackService : Service() {
      * `AudioTrack`, and promoting the service to foreground with an active media notification.
      */
     fun resume() {
-        if (decoder == null) return
+        if (decoder == null || isStoppedFlag.get()) return
         if (!requestAudioFocus()) return
+        resumeOnFocusGain.set(false)
+        mediaSession.isActive = true
         isPlayingFlag.set(true)
         synchronized(decoderLock) {
+            audioTrack?.setVolume(1.0f)
             decoder?.triggerMicroFade(microFadeIn)
             audioTrack?.play()
         }
@@ -445,14 +484,34 @@ class RampPlaybackService : Service() {
         updateSessionAndNotification()
     }
 
-    /** [ID] Menjeda `AudioTrack` dan menyelaraskan MediaSession serta notifikasi. | [EN] Pauses `AudioTrack` and updates MediaSession and notification. */
+    /**
+     * [ID] Menjeda pemutaran secara eksplisit oleh pengguna/sistem (membatalkan niat auto-resume
+     * dan melepas AudioFocus agar tidak terpicu telepon/alarm di kemudian hari).
+     * [EN] Explicitly pauses playback (clears auto-resume intent and abandons AudioFocus so later
+     * phone calls or alarms cannot spuriously restart playback).
+     */
     fun pause() {
+        resumeOnFocusGain.set(false)
+        pauseInternal(abandonFocus = true)
+    }
+
+    /**
+     * [ID] Implementasi jeda internal yang menghentikan `AudioTrack`, opsional melepas AudioFocus,
+     * melepaskan status foreground agar notifikasi dapat ditutup, dan menyinkronkan MediaSession.
+     * [EN] Internal pause helper that pauses `AudioTrack`, optionally abandons AudioFocus, detaches
+     * foreground status so the notification becomes dismissible, and updates MediaSession.
+     */
+    private fun pauseInternal(abandonFocus: Boolean) {
         isPlayingFlag.set(false)
         synchronized(decoderLock) {
             try {
                 audioTrack?.pause()
             } catch (_: IllegalStateException) {
             }
+        }
+        if (abandonFocus) {
+            abandonAudioFocus()
+            stopForeground(STOP_FOREGROUND_DETACH)
         }
         updateSessionAndNotification()
     }
@@ -542,10 +601,13 @@ class RampPlaybackService : Service() {
         updateMediaSessionPlaybackState()
     }
 
-    /** [ID] Menghentikan engine audio, mereset UI state, dan menghentikan Foreground Service. | [EN] Stops the audio engine, resets UI state, and stops the Foreground Service. */
+    /** [ID] Menghentikan engine audio, melepas AudioFocus, mereset UI state, dan menghentikan Foreground Service. | [EN] Stops the audio engine, abandons AudioFocus, resets UI state, and stops the Foreground Service. */
     fun stopPlayback() {
+        resumeOnFocusGain.set(false)
         stopAudioEngine()
+        abandonAudioFocus()
         isPlayingFlag.set(false)
+        mediaSession.isActive = false
         _positionMs.value = 0L
         _uiState.value = PlaybackUiState()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -694,9 +756,16 @@ class RampPlaybackService : Service() {
      */
     private fun startTrackAt(index: Int, initialSeekMs: Long, autoPlay: Boolean) {
         val track = queue.getOrNull(index) ?: return
+        resumeOnFocusGain.set(false)
         stopAudioEngine()
 
-        if (autoPlay && !requestAudioFocus()) return
+        if (autoPlay) {
+            if (!requestAudioFocus()) return
+            mediaSession.isActive = true
+        } else {
+            // ID: Jangan pegang AudioFocus saat memuat sesi terjeda (prepareRestoredTrack) | EN: Do not hold AudioFocus when restoring a paused session
+            abandonAudioFocus()
+        }
 
         // ID: Terapkan gain normalisasi ReplayGain trek & album ke DSP Rust | EN: Apply per-track & album ReplayGain offsets to Rust DSP
         setActiveTrackReplayGain(track.rgTrackGainDb, track.rgAlbumGainDb)
@@ -1012,10 +1081,15 @@ class RampPlaybackService : Service() {
     }
 
     /**
-     * [ID] Meminta `AUDIOFOCUS_GAIN` pemutaran musik ke `AudioManager`; mengembalikan `true` jika diberikan.
-     * [EN] Requests music `AUDIOFOCUS_GAIN` from `AudioManager`; returns `true` when granted.
+     * [ID] Meminta `AUDIOFOCUS_GAIN` pemutaran musik ke `AudioManager` tanpa menumpuk request duplikat;
+     * mengembalikan `true` jika diberikan.
+     * [EN] Requests music `AUDIOFOCUS_GAIN` from `AudioManager` without stacking duplicate requests;
+     * returns `true` when granted.
      */
     private fun requestAudioFocus(): Boolean {
+        if (hasAudioFocus.get() && focusRequest != null) return true
+        // ID: Lepas request lama bila ada sebelum mendaftarkan request baru | EN: Abandon any stale request before registering a fresh one
+        abandonAudioFocus()
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -1025,8 +1099,29 @@ class RampPlaybackService : Service() {
             )
             .setOnAudioFocusChangeListener(focusListener)
             .build()
-        focusRequest = req
-        return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val granted = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (granted) {
+            focusRequest = req
+            hasAudioFocus.set(true)
+        }
+        return granted
+    }
+
+    /**
+     * [ID] Melepas `AudioFocusRequest` aktif ke `AudioManager` agar sistem berhenti mengirim
+     * callback `AUDIOFOCUS_GAIN` saat pemutaran tidak aktif.
+     * [EN] Abandons the active `AudioFocusRequest` in `AudioManager` so the system stops delivering
+     * `AUDIOFOCUS_GAIN` callbacks while playback is inactive.
+     */
+    private fun abandonAudioFocus() {
+        focusRequest?.let { req ->
+            try {
+                audioManager.abandonAudioFocusRequest(req)
+            } catch (_: Exception) {
+            }
+        }
+        focusRequest = null
+        hasAudioFocus.set(false)
     }
 
     /** [ID] Menyelaraskan status putar pada UI state, `MediaSessionCompat`, dan notifikasi. | [EN] Syncs playing state across UI state, `MediaSessionCompat`, and notification. */
@@ -1145,10 +1240,12 @@ class RampPlaybackService : Service() {
      * unregisters `noisyReceiver`, abandons AudioFocus, and releases `MediaSessionCompat`.
      */
     override fun onDestroy() {
+        resumeOnFocusGain.set(false)
         mainHandler.removeCallbacks(sleepTicker)
         stopAudioEngine()
         unregisterReceiver(noisyReceiver)
-        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        abandonAudioFocus()
+        mediaSession.isActive = false
         mediaSession.release()
         super.onDestroy()
     }
