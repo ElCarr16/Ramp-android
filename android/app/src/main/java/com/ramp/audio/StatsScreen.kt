@@ -41,8 +41,10 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,7 +52,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -540,6 +544,7 @@ private fun SpotlightOfTheDaySection(
 ) {
     val colors = LocalRampColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -648,14 +653,46 @@ private fun SpotlightOfTheDaySection(
                         }
                         Text(statLine, color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.accent),
-                        contentAlignment = Alignment.Center
+                    val sharePlaysText = if (songStat.secs > 0L) {
+                        "${songStat.plays}× ${tr("putar", "plays")} • ${formatListeningDuration(songStat.secs)}"
+                    } else {
+                        "${songStat.plays}× ${tr("putar", "plays")}"
+                    }
+                    // ID: Tombol bagikan poster PNG Song of the Day & tombol putar | EN: Share Song of the Day PNG poster button & play button
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.onAccent, modifier = Modifier.size(22.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.onAccent, modifier = Modifier.size(22.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(colors.cardBg.copy(alpha = 0.85f))
+                                .border(1.dp, colors.border, CircleShape)
+                                .clickable {
+                                    scope.launch {
+                                        ShareCardGenerator.shareSpotlightCard(
+                                            context = context,
+                                            track = track,
+                                            playsText = sharePlaysText,
+                                            dateLabel = formatDateKey(),
+                                            colors = colors
+                                        )
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share Card", tint = colors.accent, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -736,6 +773,7 @@ private fun MiniSpotlightCard(
 ) {
     val colors = LocalRampColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var thumb by remember(coverTrack?.uri, coverRefreshKey) {
         mutableStateOf(coverTrack?.let { CoverArtCache.peek(it.uri) })
     }
@@ -1011,6 +1049,7 @@ private fun RankedStatRow(
 ) {
     val colors = LocalRampColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var thumb by remember(coverTrack?.uri, coverRefreshKey) {
         mutableStateOf(coverTrack?.let { CoverArtCache.peek(it.uri) })
     }

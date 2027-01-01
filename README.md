@@ -22,7 +22,7 @@ Companion Android edition of [**RAMP Desktop**](https://github.com/ElCarr16/RAMP
   - **HQ**: Lossy audio at `≥ 256 kbps` or `≥ 48 kHz`
   - **STD**: Standard bitrate audio
 - **Poweramp-Style Audio Output & Sound Hub**:
-  - Configurable output encoding (`Auto`, `PCM Float 32-bit`, `PCM 16-bit`), target sample rate (`Native`, `44.1 kHz`, `48 kHz`, `96 kHz`, `192 kHz`, `384 kHz`), buffer performance profiles, **Bit-Perfect Mode**, **Audio Focus Mode** (`Pause` / `Duck` / `Ignore`), **Crossfade**, and **Micro Fade-In (Anti-Pop)**.
+  - Configurable output encoding (`Auto`, `PCM Float 32-bit`, `PCM 16-bit`), target sample rate (`Native`, `44.1 kHz`, `48 kHz`, `96 kHz`, `192 kHz`, `384 kHz`), buffer performance profiles, **Bit-Perfect Mode**, **True Gapless Playback (0 ms)**, **Auto-Switch EQ per Output Device** (`USB DAC` / `Bluetooth` / `Wired` / `Speaker`), **A–B Loop Repeat**, **Audio Focus Mode** (`Pause` / `Duck` / `Ignore`), **Crossfade**, and **Micro Fade-In (Anti-Pop)**.
   - **Audio Info Signal Chain Flowchart**: Interactive vertical signal-path diagram showing real-time track format, Rust decoder, resampler, DSP stage, active `AudioTrack` output, connected hardware device (`USB DAC` / `Bluetooth` / `Wired` / `Speaker`), latency estimate, and Fidelity / DSP scores.
 - **Persistent Background Playback**: Foreground `RampPlaybackService` with `MediaSessionCompat`, lock-screen/notification controls, headset button handling, playback speed (`0.5× – 2.0×`), and sleep timer.
 
@@ -50,7 +50,9 @@ Companion Android edition of [**RAMP Desktop**](https://github.com/ElCarr16/RAMP
   - **Upper Navbar** (*Navbar Atas*), **Bottom Navbar** (*Navbar Bawah*), **Left Sidebar** (*Sidebar Kiri*), and **Right Sidebar** (*Sidebar Kanan*) — fully responsive across Portrait and Landscape orientations.
 
 ### Poweramp-Style Library, Playlists & Analytics Pro
-- **Instant Persistent Library**: Incremental `MediaStore` scanning cached locally so reopening the app is instantaneous.
+- **Instant Persistent Library & Clean Filtering**: Incremental `MediaStore` scanning cached locally, plus instant **Folder Blacklist** and **Short-Clip Duration Filter** (`>= 15s / 30s / 60s`).
+- **Home Screen Widgets & Interactive Queue**: 4×1 Compact & 4×2 Studio Android Home Screen Widgets with live cover art & transport controls, plus interactive Queue reordering, removal, and **Save Queue as Playlist**.
+- **Share Cards & Full Backup/Restore**: Export aesthetic `1080×1350` PNG **Lyric Cards** and **Song of the Day Spotlight Cards**, plus 1-file `.ramp-backup.json` backup & restore for playlists, stats, EQ profiles, and settings.
 - **Full View Modes & Sorting Everywhere**: Switch between *Compact List*, *Detail List*, *Small Grid*, and *Large Grid* and sort ascending/descending by *Title*, *Artist*, *Album*, *Quality*, or *Duration* across Tracks, Artists, Albums, Genres, Folders, Favorites, History, and Playlists.
 - **Poweramp-Style Playlist Manager**:
   - Multi-select (*All*, *Range*, batch add/queue/play-next/remove/share/tag-edit/cover-art), continuous drag-to-reorder (including multi-item group drag with edge auto-scroll).

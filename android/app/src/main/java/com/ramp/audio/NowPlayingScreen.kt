@@ -71,7 +71,10 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DiscFull
@@ -94,6 +97,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -257,6 +261,9 @@ fun NowPlayingScreen(
     onOpenAutoEqSettings: () -> Unit = {},
     onSeek: (Long) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
+    onSaveQueueAsPlaylist: (String, List<String>) -> Unit = { _, _ -> },
     onSetSleepTimer: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
     onSetCrossfadeSecs: (Float) -> Unit,
@@ -315,6 +322,7 @@ fun NowPlayingScreen(
     var showOnlineLyricsDialog by remember { mutableStateOf(false) }
     var showOnlineCoverDialog by remember { mutableStateOf(false) }
     var showOnlineMetadataDialog by remember { mutableStateOf(false) }
+    var showShareLyricCardDialog by remember { mutableStateOf(false) }
 
     // ID: Launcher SAF untuk memuat file lirik .lrc lokal dan menyimpannya ke cache lirik lagu aktif
     // EN: SAF launcher to load a local .lrc file and cache it for the current track
@@ -935,7 +943,8 @@ fun NowPlayingScreen(
                             },
                             onSeek = onSeek,
                             onLoadLrcFile = { lrcFileLauncher.launch(arrayOf("*/*")) },
-                            onSearchOnline = { showOnlineLyricsDialog = true }
+                            onSearchOnline = { showOnlineLyricsDialog = true },
+                            onOpenShareCard = { showShareLyricCardDialog = true }
                         )
                         NowPlayingTab.EQ -> EqualizerStage(
                             sampleRateHz = outputTelemetry.sampleRateHz.takeIf { it > 0 } ?: 48_000,
@@ -1411,6 +1420,30 @@ fun NowPlayingScreen(
             onSelectIndex = { idx ->
                 onJumpToQueueIndex(idx)
                 showQueueDialog = false
+            },
+            onMoveItem = onMoveQueueItem,
+            onRemoveItem = onRemoveQueueItem,
+            onSaveAsPlaylist = { plName ->
+                onSaveQueueAsPlaylist(plName, queue.map { it.uri })
+            }
+        )
+    }
+
+    if (showShareLyricCardDialog && lyricsData.lines.isNotEmpty()) {
+        ShareLyricCardDialog(
+            track = track,
+            lines = lyricsData.lines.map { it.text }.filter { it.isNotBlank() },
+            onDismiss = { showShareLyricCardDialog = false },
+            onShare = { selectedLines ->
+                showShareLyricCardDialog = false
+                scope.launch {
+                    ShareCardGenerator.shareLyricCard(
+                        context = context,
+                        track = track,
+                        lyricLines = selectedLines,
+                        colors = colors
+                    )
+                }
             }
         )
     }
@@ -1910,7 +1943,8 @@ private fun LyricsStage(
     onTranslate: () -> Unit,
     onSeek: (Long) -> Unit,
     onLoadLrcFile: () -> Unit,
-    onSearchOnline: () -> Unit
+    onSearchOnline: () -> Unit,
+    onOpenShareCard: () -> Unit = {}
 ) {
     val colors = LocalRampColors.current
     val lang = LocalAppLang.current
@@ -1991,6 +2025,21 @@ private fun LyricsStage(
             ) {
                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = colors.accent, modifier = Modifier.size(13.dp))
                 Text("LRCLIB", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (lyricsData.lines.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.accentSoftBg)
+                        .border(1.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(50))
+                        .clickable { onOpenShareCard() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.accent, modifier = Modifier.size(13.dp))
+                    Text(tr("Kartu", "Card"), color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -3164,52 +3213,139 @@ internal fun OnlineMetadataDialog(
 }
 
 /**
- * [ID] Dialog antrean putar (Up Next) yang menampilkan daftar lagu antrean aktif dan memungkinkan lompat langsung ke indeks tertentu.
- * [EN] Play queue (Up Next) dialog listing active queued tracks and allowing direct jump to any index.
+ * [ID] Dialog pengelola antrean putar interaktif (Up Next): mendukung lompat lagu, ubah urutan
+ * naik/turun, hapus item dari antrean, dan menyimpan antrean aktif menjadi playlist baru.
+ * [EN] Interactive Play Queue manager dialog (Up Next): supports jumping to tracks, moving items
+ * up/down, removing tracks, and saving the current queue as a new playlist.
  */
 @Composable
 private fun QueueDialog(
     queue: List<TrackMetadata>,
     currentIndex: Int,
     onDismiss: () -> Unit,
-    onSelectIndex: (Int) -> Unit
+    onSelectIndex: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onRemoveItem: (Int) -> Unit,
+    onSaveAsPlaylist: (String) -> Unit
 ) {
     val colors = LocalRampColors.current
-    val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(140.dp, 320.dp)
+    val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(150.dp, 360.dp)
+    var showSavePrompt by remember { mutableStateOf(false) }
+    var playlistName by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.panelBg,
-        title = { Text("${tr("Antrean", "Up Next")} (${queue.size})", color = colors.textPrimary) },
-        text = {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = dialogMaxH),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(queue) { idx, t ->
-                    val isCur = idx == currentIndex
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isCur) colors.accentSoftBg else colors.cardBg,
+                Text("${tr("Antrean", "Up Next")} (${queue.size})", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (queue.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectIndex(idx) }
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.accentSoftBg)
+                            .border(1.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .clickable { showSavePrompt = true }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = t.title,
-                                color = if (isCur) colors.accent else colors.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = t.artist,
-                                color = colors.textSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
+                        Text(tr("Simpan", "Save"), color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showSavePrompt) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = playlistName,
+                            onValueChange = { playlistName = it },
+                            placeholder = { Text(tr("Nama playlist baru...", "New playlist name..."), fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = playlistName.isNotBlank(),
+                            onClick = {
+                                onSaveAsPlaylist(playlistName.trim())
+                                playlistName = ""
+                                showSavePrompt = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                        ) {
+                            Text("OK", color = colors.onAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = dialogMaxH),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(queue) { idx, t ->
+                        val isCur = idx == currentIndex
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isCur) colors.accentSoftBg else colors.cardBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, if (isCur) colors.accent.copy(alpha = 0.6f) else colors.border, RoundedCornerShape(10.dp))
+                                .clickable { onSelectIndex(idx) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${t.title}",
+                                        color = if (isCur) colors.accent else colors.textPrimary,
+                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = t.artist,
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx - 1) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move Up", tint = if (idx > 0) colors.textSecondary else colors.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx + 1) },
+                                    enabled = idx < queue.lastIndex,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move Down", tint = if (idx < queue.lastIndex) colors.textSecondary else colors.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = { onRemoveItem(idx) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = Color(0xFFFF5A79), modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -3218,6 +3354,91 @@ private fun QueueDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(tr("Tutup", "Close"), color = colors.accent) }
+        }
+    )
+}
+
+/**
+ * [ID] Dialog pemilih 1–5 baris lirik untuk diekspor menjadi kartu poster PNG estetik.
+ * [EN] Picker dialog selecting 1–5 lyric lines to export as an aesthetic PNG poster card.
+ */
+@Composable
+private fun ShareLyricCardDialog(
+    track: TrackMetadata,
+    lines: List<String>,
+    onDismiss: () -> Unit,
+    onShare: (List<String>) -> Unit
+) {
+    val colors = LocalRampColors.current
+    var selectedIndices by remember(lines) {
+        mutableStateOf(lines.indices.take(3).toSet())
+    }
+    val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(160.dp, 360.dp)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panelBg,
+        title = {
+            Column {
+                Text(tr("Bagikan Kartu Lirik (PNG)", "Share Lyric Card (PNG)"), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("${track.title} • ${selectedIndices.size}/5 ${tr("baris dipilih", "lines selected")}", color = colors.accent, fontSize = 11.sp)
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = dialogMaxH),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                itemsIndexed(lines) { idx, txt ->
+                    val isSel = idx in selectedIndices
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSel) colors.accentSoftBg else colors.cardBg)
+                            .border(1.dp, if (isSel) colors.accent else colors.border, RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedIndices = if (isSel) {
+                                    selectedIndices - idx
+                                } else if (selectedIndices.size < 5) {
+                                    selectedIndices + idx
+                                } else selectedIndices
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(if (isSel) colors.accent else Color.Transparent)
+                                .border(1.dp, if (isSel) colors.accent else colors.textMuted, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSel) Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.onAccent, modifier = Modifier.size(12.dp))
+                        }
+                        Text(txt, color = if (isSel) colors.textPrimary else colors.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedIndices.isNotEmpty(),
+                onClick = {
+                    val ordered = selectedIndices.sorted().mapNotNull { lines.getOrNull(it) }
+                    onShare(ordered)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.onAccent, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("Bagikan PNG", "Share PNG"), color = colors.onAccent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Batal", "Cancel"), color = colors.textSecondary) }
         }
     )
 }

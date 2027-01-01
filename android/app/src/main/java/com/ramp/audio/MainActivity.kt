@@ -286,6 +286,8 @@ class MainActivity : ComponentActivity() {
                         onPlayNextBatch = { list -> playbackService?.playNextBatch(list) },
                         onEnqueueTracks = { list -> playbackService?.enqueueTracks(list) },
                         onJumpToQueueIndex = { idx -> playbackService?.jumpToQueueIndex(idx) },
+                        onMoveQueueItem = { from, to -> playbackService?.moveQueueItem(from, to) },
+                        onRemoveQueueItem = { idx -> playbackService?.removeQueueItem(idx) },
                         onSetSleepTimer = { mins -> playbackService?.setSleepTimer(mins) },
                         onSetOutputConfig = { cfg -> playbackService?.updateOutputConfig(cfg) },
                         onSetAudioFocusMode = { mode -> playbackService?.setAudioFocusMode(mode) },
@@ -418,6 +420,8 @@ fun RampLibraryApp(
     onPlayNextBatch: (List<TrackMetadata>) -> Unit,
     onEnqueueTracks: (List<TrackMetadata>) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onRemoveQueueItem: (Int) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onSetOutputConfig: (AudioOutputConfig) -> Unit,
     onSetAudioFocusMode: (AudioFocusMode) -> Unit,
@@ -470,22 +474,30 @@ fun RampLibraryApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    // ID: Terapkan metadata override lokal hasil edit pengguna di atas daftar lagu mentah MediaStore | EN: Overlay user-edited metadata overrides onto raw MediaStore tracks
+    // ID: Terapkan filter folder blacklist, durasi minimum klip pendek, serta metadata override pengguna di atas lagu mentah
+    // EN: Apply folder blacklist, short-clip minimum duration filter, and user metadata overrides onto raw tracks
     var rawTracks by remember { mutableStateOf<List<TrackMetadata>>(emptyList()) }
-    val tracks = remember(rawTracks, userData.metadataOverrides) {
-        if (userData.metadataOverrides.isEmpty()) rawTracks
-        else rawTracks.map { t ->
-            val ov = userData.metadataOverrides[t.uri]
-            if (ov != null) {
-                t.copy(
-                    title = ov.title,
-                    artist = ov.artist,
-                    album = ov.album,
-                    genre = ov.genre.ifBlank { t.genre },
-                    year = ov.year?.toUInt() ?: t.year
-                )
-            } else t
-        }
+    val tracks = remember(rawTracks, userData.metadataOverrides, userData.excludedFolders, userData.minTrackDurationSecs) {
+        val minMs = userData.minTrackDurationSecs * 1000L
+        val excluded = userData.excludedFolders
+        rawTracks.asSequence()
+            .filter { t ->
+                (excluded.isEmpty() || t.folderName !in excluded) &&
+                    (minMs <= 0L || t.durationMs.toLong() >= minMs)
+            }
+            .map { t ->
+                val ov = userData.metadataOverrides[t.uri]
+                if (ov != null) {
+                    t.copy(
+                        title = ov.title,
+                        artist = ov.artist,
+                        album = ov.album,
+                        genre = ov.genre.ifBlank { t.genre },
+                        year = ov.year?.toUInt() ?: t.year
+                    )
+                } else t
+            }
+            .toList()
     }
 
     var isScanning by remember { mutableStateOf(false) }
@@ -516,6 +528,7 @@ fun RampLibraryApp(
     var showAudioInfoDialog by remember { mutableStateOf(false) }
     var showOutputDialog by remember { mutableStateOf(false) }
     var showAutoEqDialog by remember { mutableStateOf(false) }
+    var showLibraryFilterDialog by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<TrackMetadata?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var exportPending by remember { mutableStateOf<Pair<UserPlaylist, Boolean>?>(null) }
@@ -629,6 +642,53 @@ fun RampLibraryApp(
             while (playbackState.isPlaying) {
                 kotlinx.coroutines.delay(5000L)
                 updateUser(persist = false) { it }
+            }
+        }
+    }
+
+    // ID: Launcher SAF untuk ekspor & pemulihan cadangan lengkap RAMP (.ramp-backup.json)
+    // EN: SAF launchers to export & restore full RAMP backups (.ramp-backup.json)
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { destUri ->
+        if (destUri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val json = UserDataStore.exportBackupJson(context, latestUserData, uniffi.ramp_core.getDspSettings())
+                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                statusBanner = trLang(lang, "Backup RAMP berhasil disimpan!", "RAMP backup exported successfully!")
+            } catch (_: Exception) {
+                statusBanner = trLang(lang, "Gagal menyimpan backup", "Failed to export backup")
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { srcUri ->
+        if (srcUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val raw = context.contentResolver.openInputStream(srcUri)?.bufferedReader()?.use { it.readText() }
+                        ?: return@withContext Result.failure<UserAppData>(IllegalStateException("Empty file"))
+                    UserDataStore.importBackupJson(context, raw)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            res.onSuccess { restored ->
+                updateUser(persist = false) { restored }
+                onSetOutputConfig(restored.outputConfig)
+                onSetAudioFocusMode(restored.audioFocusMode)
+                onSetBitPerfect(restored.bitPerfectMode)
+                onSetGaplessPlayback(restored.gaplessPlayback)
+                onUpdateAutoEq(restored.autoSwitchEqByDevice, restored.deviceEqAssignments, restored.customEqProfiles)
+                statusBanner = trLang(lang, "Backup RAMP berhasil dipulihkan!", "RAMP backup restored successfully!")
+            }.onFailure {
+                statusBanner = trLang(lang, "File backup tidak valid", "Invalid RAMP backup file")
             }
         }
     }
@@ -1796,6 +1856,12 @@ fun RampLibraryApp(
                     onOpenAutoEqSettings = { showAutoEqDialog = true },
                     onSeek = onSeek,
                     onJumpToQueueIndex = onJumpToQueueIndex,
+                    onMoveQueueItem = onMoveQueueItem,
+                    onRemoveQueueItem = onRemoveQueueItem,
+                    onSaveQueueAsPlaylist = { plName, uris ->
+                        createPlaylistWithTracks(plName, uris)
+                        statusBanner = "${trLang(lang, "Antrean disimpan ke playlist", "Queue saved as playlist")}: $plName"
+                    },
                     onSetSleepTimer = onSetSleepTimer,
                     onSetPlaybackSpeed = { spd ->
                         onSetPlaybackSpeed(spd)
@@ -1920,6 +1986,18 @@ fun RampLibraryApp(
                     showSettingsDialog = false
                     showOutputDialog = true
                 },
+                onOpenLibraryFilter = {
+                    showSettingsDialog = false
+                    showLibraryFilterDialog = true
+                },
+                onExportBackup = {
+                    showSettingsDialog = false
+                    exportBackupLauncher.launch("ramp-backup-${formatDateKey()}.ramp-backup.json")
+                },
+                onImportBackup = {
+                    showSettingsDialog = false
+                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                },
                 onRescan = {
                     showSettingsDialog = false
                     triggerScan()
@@ -2014,6 +2092,29 @@ fun RampLibraryApp(
             )
         }
 
+        // ID: Dialog Filter Folder Pustaka & Durasi Klip Pendek | EN: Library Folder Blacklist & Short-Clip Filter dialog
+        if (showLibraryFilterDialog) {
+            LibraryFilterDialog(
+                rawTracks = rawTracks,
+                excludedFolders = userData.excludedFolders,
+                minDurationSecs = userData.minTrackDurationSecs,
+                onDismiss = { showLibraryFilterDialog = false },
+                onToggleFolder = { folder ->
+                    updateUser { cur ->
+                        val next = cur.excludedFolders.toMutableSet()
+                        if (!next.add(folder)) next.remove(folder)
+                        cur.copy(excludedFolders = next)
+                    }
+                },
+                onSelectMinDuration = { secs ->
+                    updateUser { it.copy(minTrackDurationSecs = secs) }
+                },
+                onResetFilters = {
+                    updateUser { it.copy(excludedFolders = emptySet(), minTrackDurationSecs = 0) }
+                }
+            )
+        }
+
         // ID: Dialog pemilihan format ekspor playlist (.ramp.json vs .m3u8) | EN: Export format picker dialog (.ramp.json vs .m3u8)
         exportFormatTarget?.let { pl ->
             AlertDialog(
@@ -2102,6 +2203,9 @@ private fun SettingsDialog(
     onUpdateListenBrainz: (Boolean, String) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onOpenAudioOutput: () -> Unit,
+    onOpenLibraryFilter: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onRescan: () -> Unit
 ) {
     val colors = LocalRampColors.current
@@ -2467,8 +2571,65 @@ private fun SettingsDialog(
                     }
                 }
 
+                // ID: Filter Folder Pustaka & Abaikan Klip Pendek | EN: Library Folder Blacklist & Short-Clip Filter
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.cardBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                        .clickable { onOpenLibraryFilter() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("Filter Folder & Klip Pendek", "Library Folders & Short Clips"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            val fSummary = buildString {
+                                if (userData.excludedFolders.isNotEmpty()) append("${userData.excludedFolders.size} ${trLang(lang, "folder disembunyikan", "folders hidden")}")
+                                if (userData.minTrackDurationSecs > 0) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(">= ${userData.minTrackDurationSecs}s")
+                                }
+                                if (isEmpty()) append(trLang(lang, "Semua folder & durasi ditampilkan", "Showing all folders & durations"))
+                            }
+                            Text(fSummary, color = colors.accent, fontSize = 11.sp)
+                        }
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                // ID: Backup & Restore Lengkap 1 File (.ramp-backup.json) | EN: Full 1-File Backup & Restore (.ramp-backup.json)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("Backup & Restore Data RAMP", "RAMP Backup & Restore"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onExportBackup,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentSoftBg),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(tr("Ekspor", "Export"), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = onImportBackup,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.cardSelectedBg),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(tr("Pulihkan", "Restore"), color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
                 Text(
-                    text = "RAMP Android v${coreInfo.version} • Rust Core (${coreInfo.targetArch})",
+                    text = "RAMP Android v0.1.1 • Rust Core v${coreInfo.version} (${coreInfo.targetArch})",
                     color = colors.textMuted,
                     fontSize = 11.sp
                 )
@@ -2479,6 +2640,111 @@ private fun SettingsDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(tr("Tutup", "Close"), color = colors.textSecondary) }
+        }
+    )
+}
+
+/**
+ * [ID] Dialog filter pustaka: sembunyikan folder tertentu (mis. WhatsApp Audio / Recordings) dan
+ * filter durasi minimum untuk menyembunyikan klip audio pendek secara instan.
+ * [EN] Library filter dialog: exclude specific folders (e.g., WhatsApp Audio / Recordings) and
+ * enforce a minimum duration threshold to hide short audio clips instantaneously.
+ */
+@Composable
+private fun LibraryFilterDialog(
+    rawTracks: List<TrackMetadata>,
+    excludedFolders: Set<String>,
+    minDurationSecs: Int,
+    onDismiss: () -> Unit,
+    onToggleFolder: (String) -> Unit,
+    onSelectMinDuration: (Int) -> Unit,
+    onResetFilters: () -> Unit
+) {
+    val colors = LocalRampColors.current
+    val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.62f).dp.coerceIn(200.dp, 480.dp)
+    val folderStats = remember(rawTracks) {
+        rawTracks.groupBy { it.folderName }
+            .entries
+            .map { it.key to it.value.size }
+            .sortedBy { it.first.lowercase() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panelBg,
+        title = { Text(tr("Filter Folder & Klip Pendek", "Library Folders & Short Clips"), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = dialogMaxH)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("Abaikan Audio Lebih Pendek Dari", "Hide Clips Shorter Than"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to tr("Mati", "Off"), 15 to "15s", 30 to "30s", 60 to "60s").forEach { (secs, lbl) ->
+                            val sel = minDurationSecs == secs
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) colors.accent else colors.cardBg)
+                                    .border(1.dp, if (sel) Color.Transparent else colors.border, RoundedCornerShape(8.dp))
+                                    .clickable { onSelectMinDuration(secs) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(lbl, color = if (sel) colors.onAccent else colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.border)
+
+                Text(
+                    text = tr("Folder Musik Aktif (centang untuk tampilkan)", "Active Music Folders (checked = visible)"),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                if (folderStats.isEmpty()) {
+                    Text(tr("Belum ada folder terdeteksi.", "No folders detected yet."), color = colors.textSecondary, fontSize = 12.sp)
+                } else {
+                    folderStats.forEach { (folder, count) ->
+                        val included = folder !in excludedFolders
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (included) colors.cardBg else colors.cardBg.copy(alpha = 0.45f))
+                                .border(1.dp, if (included) colors.border else Color(0x55FF5A79), RoundedCornerShape(10.dp))
+                                .clickable { onToggleFolder(folder) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = if (included) colors.accent else colors.textMuted, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text(folder, color = if (included) colors.textPrimary else colors.textMuted, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("$count ${tr("lagu", "tracks")}", color = colors.textMuted, fontSize = 10.sp)
+                                }
+                            }
+                            Switch(
+                                checked = included,
+                                onCheckedChange = { onToggleFolder(folder) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Selesai", "Done"), color = colors.accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onResetFilters) { Text("Reset", color = colors.textSecondary) }
         }
     )
 }

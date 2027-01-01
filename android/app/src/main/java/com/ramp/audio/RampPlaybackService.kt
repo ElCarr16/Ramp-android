@@ -576,6 +576,66 @@ class RampPlaybackService : Service() {
         _uiState.value = _uiState.value.copy(queue = queue, queueSize = queue.size)
     }
 
+    /**
+     * [ID] Memindahkan item antrean dari indeks [fromIndex] ke [toIndex] sembari menjaga [currentIndex]
+     * tetap menunjuk trek yang sedang aktif.
+     * [EN] Moves a queued track from [fromIndex] to [toIndex] while keeping [currentIndex] accurately
+     * anchored to the active track.
+     */
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
+        clearPreloadedNext()
+        val mutable = queue.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        currentIndex = when {
+            currentIndex == fromIndex -> toIndex
+            fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
+            fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
+            else -> currentIndex
+        }
+        queue = mutable
+        _uiState.value = _uiState.value.copy(
+            queue = queue,
+            queueSize = queue.size,
+            currentIndex = currentIndex
+        )
+    }
+
+    /**
+     * [ID] Menghapus item pada [index] dari antrean; jika item yang dihapus sedang diputar,
+     * otomatis melanjutkan ke trek berikutnya atau berhenti bila antrean menjadi kosong.
+     * [EN] Removes the track at [index] from the queue; if it is the currently playing track,
+     * smoothly advances to the next track or stops if the queue becomes empty.
+     */
+    fun removeQueueItem(index: Int) {
+        if (index !in queue.indices) return
+        clearPreloadedNext()
+        val mutable = queue.toMutableList()
+        mutable.removeAt(index)
+        if (mutable.isEmpty()) {
+            queue = emptyList()
+            currentIndex = -1
+            stopPlayback()
+            return
+        }
+        queue = mutable
+        when {
+            index < currentIndex -> {
+                currentIndex -= 1
+                _uiState.value = _uiState.value.copy(queue = queue, queueSize = queue.size, currentIndex = currentIndex)
+            }
+            index == currentIndex -> {
+                val nextIdx = index.coerceAtMost(queue.lastIndex)
+                currentIndex = nextIdx
+                startTrackAt(nextIdx, initialSeekMs = 0L, autoPlay = isPlayingFlag.get())
+            }
+            else -> {
+                _uiState.value = _uiState.value.copy(queue = queue, queueSize = queue.size)
+            }
+        }
+    }
+
     /** [ID] Menyetel sleep timer selama [minutes] menit (`<= 0` membatalkan timer). | [EN] Configures sleep timer for [minutes] (`<= 0` cancels). */
     fun setSleepTimer(minutes: Int) {
         mainHandler.removeCallbacks(sleepTicker)
@@ -737,7 +797,7 @@ class RampPlaybackService : Service() {
         updateMediaSessionPlaybackState()
     }
 
-    /** [ID] Menghentikan engine audio, melepas AudioFocus, mereset UI state, dan menghentikan Foreground Service. | [EN] Stops the audio engine, abandons AudioFocus, resets UI state, and stops the Foreground Service. */
+    /** [ID] Menghentikan engine audio, melepas AudioFocus, mereset UI state, memperbarui widget, dan menghentikan Foreground Service. | [EN] Stops the audio engine, abandons AudioFocus, resets UI state, refreshes widgets, and stops the Foreground Service. */
     fun stopPlayback() {
         resumeOnFocusGain.set(false)
         stopAudioEngine()
@@ -746,6 +806,7 @@ class RampPlaybackService : Service() {
         mediaSession.isActive = false
         _positionMs.value = 0L
         _uiState.value = PlaybackUiState()
+        RampWidgetUpdater.updateAll(this, track = null, isPlaying = false, coverBitmap = null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -1108,6 +1169,13 @@ class RampPlaybackService : Service() {
         }
         updateMediaSessionMetadata(track, durationMs, currentCoverBitmap)
         updateMediaSessionPlaybackState()
+        RampWidgetUpdater.updateAll(
+            context = this,
+            track = track,
+            isPlaying = autoPlay,
+            coverBitmap = currentCoverBitmap,
+            specText = "${telemetry.encodingLabel} • ${activeSampleRate / 1000f}k"
+        )
 
         // ID: Loop pemutaran AudioTrack real-time pada thread prioritas audio | EN: Real-time AudioTrack playback loop on high-priority audio thread
         playbackThread = Thread({
@@ -1551,7 +1619,7 @@ class RampPlaybackService : Service() {
         hasAudioFocus.set(false)
     }
 
-    /** [ID] Menyelaraskan status putar pada UI state, `MediaSessionCompat`, dan notifikasi. | [EN] Syncs playing state across UI state, `MediaSessionCompat`, and notification. */
+    /** [ID] Menyelaraskan status putar pada UI state, `MediaSessionCompat`, notifikasi, dan Home Screen Widget. | [EN] Syncs playing state across UI state, `MediaSessionCompat`, notification, and Home Screen Widgets. */
     private fun updateSessionAndNotification() {
         val track = _uiState.value.currentTrack ?: return
         val playing = isPlayingFlag.get()
@@ -1559,6 +1627,15 @@ class RampPlaybackService : Service() {
         updateMediaSessionPlaybackState()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(track, playing))
+        val tel = _uiState.value.outputTelemetry
+        val spec = if (tel.sampleRateHz > 0) "${tel.encodingLabel} • ${tel.sampleRateHz / 1000f}k" else track.formatAudio
+        RampWidgetUpdater.updateAll(
+            context = this,
+            track = track,
+            isPlaying = playing,
+            coverBitmap = currentCoverBitmap,
+            specText = spec
+        )
     }
 
     /** [ID] Mempublikasikan metadata trek & sampul ke `MediaSessionCompat`. | [EN] Publishes track metadata and album art to `MediaSessionCompat`. */
