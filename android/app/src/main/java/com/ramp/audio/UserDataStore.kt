@@ -73,9 +73,14 @@ data class UserAppData(
     val navigationStyle: NavigationStyle = NavigationStyle.BOTTOM_NAVBAR,
     val nowPlayingNavStyle: NavigationStyle = NavigationStyle.BOTTOM_NAVBAR,
     val listViewMode: LibraryViewMode = LibraryViewMode.DETAIL_LIST,
+    val excludedFolders: Set<String> = emptySet(),
+    val minTrackDurationSecs: Int = 0,
     val outputConfig: AudioOutputConfig = AudioOutputConfig(),
     val audioFocusMode: AudioFocusMode = AudioFocusMode.PAUSE,
     val bitPerfectMode: Boolean = false,
+    val gaplessPlayback: Boolean = true,
+    val autoSwitchEqByDevice: Boolean = false,
+    val deviceEqAssignments: Map<String, String> = emptyMap(),
     val customEqProfiles: List<CustomEqProfile> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val crossfadeSecs: Float = 0.0f,
@@ -290,6 +295,19 @@ object UserDataStore {
                 else -> runCatching { NavigationStyle.valueOf(raw) }.getOrDefault(NavigationStyle.BOTTOM_NAVBAR)
             }
 
+            val deviceEqMap = mutableMapOf<String, String>()
+            root.optJSONObject("deviceEqAssignments")?.let { o ->
+                o.keys().forEach { k ->
+                    val v = o.optString(k, "")
+                    if (v.isNotBlank()) deviceEqMap[k] = v
+                }
+            }
+
+            val excludedFolders = mutableSetOf<String>()
+            root.optJSONArray("excludedFolders")?.let { arr ->
+                for (i in 0 until arr.length()) excludedFolders.add(arr.getString(i))
+            }
+
             UserAppData(
                 favoriteUris = favs,
                 playlists = playlists,
@@ -303,11 +321,16 @@ object UserDataStore {
                 navigationStyle = parseNavStyle(root.optString("navigationStyle", NavigationStyle.BOTTOM_NAVBAR.name)),
                 nowPlayingNavStyle = parseNavStyle(root.optString("nowPlayingNavStyle", NavigationStyle.BOTTOM_NAVBAR.name)),
                 listViewMode = viewMode,
+                excludedFolders = excludedFolders,
+                minTrackDurationSecs = root.optInt("minTrackDurationSecs", 0).coerceIn(0, 600),
                 outputConfig = outCfg,
                 audioFocusMode = runCatching {
                     AudioFocusMode.valueOf(root.optString("audioFocusMode", AudioFocusMode.PAUSE.name))
                 }.getOrDefault(AudioFocusMode.PAUSE),
                 bitPerfectMode = root.optBoolean("bitPerfectMode", false),
+                gaplessPlayback = root.optBoolean("gaplessPlayback", true),
+                autoSwitchEqByDevice = root.optBoolean("autoSwitchEqByDevice", false),
+                deviceEqAssignments = deviceEqMap,
                 customEqProfiles = profiles,
                 playbackSpeed = root.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
                 crossfadeSecs = root.optDouble("crossfadeSecs", 0.0).toFloat().coerceIn(0f, 12f),
@@ -366,7 +389,14 @@ object UserDataStore {
             root.put("nowPlayingNavStyle", data.nowPlayingNavStyle.name)
             root.put("audioFocusMode", data.audioFocusMode.name)
             root.put("bitPerfectMode", data.bitPerfectMode)
+            root.put("gaplessPlayback", data.gaplessPlayback)
+            root.put("autoSwitchEqByDevice", data.autoSwitchEqByDevice)
+            root.put("deviceEqAssignments", JSONObject().apply {
+                data.deviceEqAssignments.forEach { (k, v) -> put(k, v) }
+            })
             root.put("listViewMode", data.listViewMode.name)
+            root.put("excludedFolders", JSONArray(data.excludedFolders.toList()))
+            root.put("minTrackDurationSecs", data.minTrackDurationSecs)
             root.put("playbackSpeed", data.playbackSpeed.toDouble())
             root.put("crossfadeSecs", data.crossfadeSecs.toDouble())
             root.put("microFadeIn", data.microFadeIn)
@@ -475,6 +505,51 @@ object UserDataStore {
 
             file.writeText(root.toString())
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * [ID] Mengekspor seluruh cadangan data RAMP (playlist, favorit, profil EQ, Auto-EQ perangkat,
+     * statistik harian–tahunan, pengaturan, dan DSP) ke format JSON `.ramp-backup.json`.
+     * [EN] Exports a complete RAMP data backup (playlists, favorites, EQ profiles, device Auto-EQ,
+     * daily–yearly stats, settings, and DSP) as a `.ramp-backup.json` string.
+     */
+    fun exportBackupJson(context: Context, currentData: UserAppData, dsp: DspSettings? = null): String = synchronized(ioLock) {
+        save(context, currentData, dsp)
+        val file = File(context.filesDir, FILE_NAME)
+        val payload = if (file.exists()) {
+            runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+        } else {
+            JSONObject()
+        }
+        JSONObject().apply {
+            put("app", "RAMP-Android")
+            put("backupVersion", 1)
+            put("exportedAtMs", System.currentTimeMillis())
+            put("data", payload)
+        }.toString(2)
+    }
+
+    /**
+     * [ID] Memulihkan cadangan `.ramp-backup.json`, menimpa `user_data.json` secara aman,
+     * menghidrasi DSP Rust, dan mengembalikan [UserAppData] hasil pemulihan.
+     * [EN] Restores a `.ramp-backup.json` file, safely replaces `user_data.json`, hydrates Rust
+     * DSP settings, and returns the restored [UserAppData].
+     */
+    fun importBackupJson(context: Context, rawJson: String): Result<UserAppData> = synchronized(ioLock) {
+        return try {
+            val outer = JSONObject(rawJson)
+            val dataObj = when {
+                outer.has("data") && outer.optJSONObject("data") != null -> outer.getJSONObject("data")
+                outer.has("playlists") || outer.has("favoriteUris") || outer.has("themeMode") -> outer
+                else -> return Result.failure(IllegalArgumentException("Invalid RAMP backup file"))
+            }
+            val file = File(context.filesDir, FILE_NAME)
+            file.writeText(dataObj.toString())
+            val restored = load(context)
+            Result.success(restored)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

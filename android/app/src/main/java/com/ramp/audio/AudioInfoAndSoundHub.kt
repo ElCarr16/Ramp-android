@@ -24,18 +24,22 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.ramp_core.DspSettings
+import uniffi.ramp_core.EqPreset
 import uniffi.ramp_core.QualityTier
 import uniffi.ramp_core.ReplayGainMode
 import uniffi.ramp_core.TrackMetadata
@@ -155,7 +160,11 @@ fun AudioInfoFlowDialog(
                         listOf(
                             "${track.formatAudio} • ${telemetry.channels} ${tr("Saluran", "Ch")} • ${track.bitrate?.let { "${it} kbps" } ?: "-"}",
                             "${formatKhz(srcSr)} • ${srcBd}-bit",
-                            tr("Tanpa celah (Gapless)", "Gapless playback")
+                            when {
+                                !userData.gaplessPlayback -> tr("Gapless: Mati", "Gapless: Off")
+                                telemetry.gaplessActive -> tr("True Gapless 0 ms (Aktif)", "True Gapless 0 ms (Active)")
+                                else -> tr("True Gapless (Siaga Pra-muat)", "True Gapless (Preload Armed)")
+                            }
                         )
                     } else {
                         listOf(tr("Belum ada trek aktif", "No active track"))
@@ -368,8 +377,10 @@ fun SoundSettingsHubDialog(
     onOpenAudioInfo: () -> Unit,
     onOpenOutputEngine: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenAutoEq: () -> Unit,
     onUpdateCrossfade: (Float) -> Unit,
     onToggleMicroFade: (Boolean) -> Unit,
+    onToggleGapless: (Boolean) -> Unit,
     onSelectAudioFocus: (AudioFocusMode) -> Unit,
     onSelectSampleRate: (SampleRatePref) -> Unit,
     onToggleBitPerfect: (Boolean) -> Unit,
@@ -430,6 +441,22 @@ fun SoundSettingsHubDialog(
                     onClick = {
                         onDismiss()
                         onOpenEqualizer()
+                    }
+                )
+
+                // ID: 3b. Pintasan ke Auto-Switch EQ per Perangkat Output | EN: 3b. Shortcut to Per-Device Auto-Switch EQ settings
+                val assignedCount = userData.deviceEqAssignments.count { it.value.isNotBlank() }
+                SoundHubNavRow(
+                    title = tr("Auto-Switch EQ per Perangkat", "Auto-Switch EQ by Device"),
+                    subtitle = if (userData.autoSwitchEqByDevice) {
+                        "${tr("Aktif", "Active")} • $assignedCount ${tr("profil perangkat terpasang", "device profiles bound")}"
+                    } else {
+                        tr("Ganti profil EQ otomatis untuk USB DAC, Bluetooth, Wired & Speaker", "Auto-switch EQ profiles for USB DAC, Bluetooth, Wired & Speaker")
+                    },
+                    icon = Icons.Rounded.Headphones,
+                    onClick = {
+                        onDismiss()
+                        onOpenAutoEq()
                     }
                 )
 
@@ -567,6 +594,26 @@ fun SoundSettingsHubDialog(
                             colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
                         )
                     }
+                    // ID: 8b. Sakelar True Gapless Playback (pra-muat trek berikutnya tanpa jeda) | EN: 8b. True Gapless Playback toggle (preload next track with 0 ms gap)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("Tanpa Celah (True Gapless)", "True Gapless Playback"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(
+                                text = tr("Pra-muat lagu berikutnya untuk transisi 0 ms antar trek", "Preload next track for seamless 0 ms transitions"),
+                                color = colors.textMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = userData.gaplessPlayback,
+                            onCheckedChange = onToggleGapless,
+                            colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
+                        )
+                    }
                 }
             }
         },
@@ -621,4 +668,219 @@ private fun SoundHubNavRow(
  */
 private fun formatKhz(hz: Int): String {
     return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000f)
+}
+
+/**
+ * [ID] Dialog pengaturan Auto-Switch EQ per Perangkat Output (USB DAC, Bluetooth, Headset Kabel,
+ * dan Speaker HP). Saat aktif, perpindahan perangkat otomatis memuat preset bawaan, profil EQ
+ * kustom/AutoEQ, atau bypass EQ yang ditetapkan pengguna.
+ * [EN] Per-Device Auto-Switch EQ configuration dialog (USB DAC, Bluetooth, Wired Headset, Internal
+ * Speaker). When enabled, output hardware changes automatically apply the bound built-in preset,
+ * custom/AutoEQ profile, or EQ bypass.
+ */
+@Composable
+fun DeviceAutoEqDialog(
+    enabled: Boolean,
+    assignments: Map<String, String>,
+    customProfiles: List<CustomEqProfile>,
+    telemetry: ActiveOutputTelemetry,
+    onDismiss: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onAssignDevice: (AudioDeviceCategory, String?) -> Unit
+) {
+    val colors = LocalRampColors.current
+    val lang = LocalAppLang.current
+    val dialogMaxH = (LocalConfiguration.current.screenHeightDp * 0.68f).dp.coerceIn(220.dp, 540.dp)
+
+    val presetChoices = remember {
+        listOf(
+            EqPreset.FLAT to "Flat",
+            EqPreset.HI_RES_BASS to "Hi-Res Bass",
+            EqPreset.VOCAL to "Vocal",
+            EqPreset.ACOUSTIC to "Acoustic",
+            EqPreset.JAZZ to "Jazz",
+            EqPreset.CLASSICAL to "Classical",
+            EqPreset.POP to "Pop",
+            EqPreset.ROCK to "Rock",
+            EqPreset.ELECTRONIC to "Electronic"
+        )
+    }
+
+    fun resolveLabel(key: String?): String {
+        if (key.isNullOrBlank()) return trLang(lang, "Tidak Diatur (Manual)", "Not Set (Manual)")
+        if (key == "OFF") return trLang(lang, "Matikan EQ (Bypass)", "Disable EQ (Bypass)")
+        if (key.startsWith("PRESET:")) {
+            val name = key.removePrefix("PRESET:")
+            return presetChoices.find { it.first.name == name }?.second ?: name
+        }
+        if (key.startsWith("CUSTOM:")) {
+            val id = key.removePrefix("CUSTOM:")
+            return customProfiles.find { it.id == id }?.name ?: trLang(lang, "Profil Terhapus", "Deleted Profile")
+        }
+        return key
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panelBg,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Headphones, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                Text(tr("Auto-Switch EQ Perangkat", "Auto-Switch EQ by Device"), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = dialogMaxH)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // ID: Sakelar utama aktif/nonaktif Auto-Switch EQ | EN: Master Auto-Switch EQ enable/disable switch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(tr("Aktifkan Auto-Switch EQ", "Enable Auto-Switch EQ"), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            text = tr("Ganti profil EQ otomatis saat output audio berpindah", "Automatically switch EQ profile when audio hardware changes"),
+                            color = colors.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onToggleEnabled,
+                        colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
+                    )
+                }
+
+                // ID: Kartu indikator perangkat yang terdeteksi aktif saat ini | EN: Currently active hardware device badge
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.accentSoftBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val curIcon = when (telemetry.deviceCategory) {
+                            AudioDeviceCategory.USB_DAC -> Icons.Rounded.Usb
+                            AudioDeviceCategory.BLUETOOTH -> Icons.Rounded.Bluetooth
+                            AudioDeviceCategory.WIRED -> Icons.Rounded.Headphones
+                            AudioDeviceCategory.SPEAKER -> Icons.Rounded.Speaker
+                        }
+                        Icon(curIcon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("Perangkat Aktif Saat Ini", "Currently Connected Output"), color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("${telemetry.deviceName} (${trLang(lang, telemetry.deviceCategory.labelId, telemetry.deviceCategory.labelEn)})", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.border)
+
+                // ID: Daftar pemetaan 4 kategori perangkat (USB DAC, Bluetooth, Wired, Speaker) | EN: Mapping rows for all 4 device categories
+                AudioDeviceCategory.entries.forEach { cat ->
+                    var menuOpen by remember { mutableStateOf(false) }
+                    val currentKey = assignments[cat.name]
+                    val isCurrentHw = telemetry.deviceCategory == cat
+                    val devIcon = when (cat) {
+                        AudioDeviceCategory.USB_DAC -> Icons.Rounded.Usb
+                        AudioDeviceCategory.BLUETOOTH -> Icons.Rounded.Bluetooth
+                        AudioDeviceCategory.WIRED -> Icons.Rounded.Headphones
+                        AudioDeviceCategory.SPEAKER -> Icons.Rounded.Speaker
+                    }
+
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrentHw) colors.cardSelectedBg else colors.cardBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (isCurrentHw) 1.3.dp else 1.dp,
+                                    color = if (isCurrentHw) colors.accent.copy(alpha = 0.7f) else colors.border,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { menuOpen = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(devIcon, contentDescription = null, tint = if (isCurrentHw) colors.accent else colors.textSecondary, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = trLang(lang, cat.labelId, cat.labelEn),
+                                        color = colors.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = resolveLabel(currentKey),
+                                        color = if (!currentKey.isNullOrBlank()) colors.accent else colors.textMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (!currentKey.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                }
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            containerColor = colors.panelBg
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(tr("Tidak Diatur (Manual)", "Not Set (Manual)"), color = if (currentKey.isNullOrBlank()) colors.accent else colors.textPrimary) },
+                                trailingIcon = { if (currentKey.isNullOrBlank()) Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuOpen = false; onAssignDevice(cat, null) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("Matikan EQ (Bypass)", "Disable EQ (Bypass)"), color = if (currentKey == "OFF") colors.accent else colors.textPrimary) },
+                                trailingIcon = { if (currentKey == "OFF") Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuOpen = false; onAssignDevice(cat, "OFF") }
+                            )
+                            if (customProfiles.isNotEmpty()) {
+                                HorizontalDivider(color = colors.border)
+                                customProfiles.forEach { prof ->
+                                    val k = "CUSTOM:${prof.id}"
+                                    DropdownMenuItem(
+                                        text = { Text("★ ${prof.name}", color = if (currentKey == k) colors.accent else colors.textPrimary, fontWeight = FontWeight.SemiBold) },
+                                        trailingIcon = { if (currentKey == k) Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) },
+                                        onClick = { menuOpen = false; onAssignDevice(cat, k) }
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = colors.border)
+                            presetChoices.forEach { (preset, label) ->
+                                val k = "PRESET:${preset.name}"
+                                DropdownMenuItem(
+                                    text = { Text(label, color = if (currentKey == k) colors.accent else colors.textPrimary) },
+                                    trailingIcon = { if (currentKey == k) Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) },
+                                    onClick = { menuOpen = false; onAssignDevice(cat, k) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("Selesai", "Done"), color = colors.accent)
+            }
+        }
+    )
 }

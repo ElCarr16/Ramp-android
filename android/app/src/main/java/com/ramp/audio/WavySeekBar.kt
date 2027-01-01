@@ -75,6 +75,8 @@ fun WavySeekBar(
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     durationMs: Long = 0L,
+    loopStartFraction: Float? = null,
+    loopEndFraction: Float? = null,
     activeColor: Color = LocalRampColors.current.accent,
     trackColor: Color = LocalRampColors.current.trackInactive
 ) {
@@ -162,6 +164,38 @@ fun WavySeekBar(
                     start = Offset(activeX, centerY),
                     end = Offset(width, centerY),
                     strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // ID: Sorotan rentang & penanda pin A–B Loop bila aktif | EN: A–B Loop segment highlight & vertical pin markers when active
+            if (loopStartFraction != null) {
+                val loopColor = Color(0xFFF4B942)
+                val xA = (width * loopStartFraction.coerceIn(0f, 1f))
+                if (loopEndFraction != null) {
+                    val xB = (width * loopEndFraction.coerceIn(0f, 1f))
+                    val leftX = minOf(xA, xB)
+                    val rightX = maxOf(xA, xB)
+                    drawLine(
+                        color = loopColor.copy(alpha = 0.38f),
+                        start = Offset(leftX, centerY),
+                        end = Offset(rightX, centerY),
+                        strokeWidth = strokePx + 6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = loopColor,
+                        start = Offset(xB, centerY - 9.dp.toPx()),
+                        end = Offset(xB, centerY + 9.dp.toPx()),
+                        strokeWidth = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                drawLine(
+                    color = loopColor,
+                    start = Offset(xA, centerY - 9.dp.toPx()),
+                    end = Offset(xA, centerY + 9.dp.toPx()),
+                    strokeWidth = 2.4.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
