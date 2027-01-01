@@ -231,6 +231,10 @@ fun NowPlayingScreen(
     playbackSpeed: Float,
     crossfadeSecs: Float,
     microFadeIn: Boolean,
+    abLoopStartMs: Long? = null,
+    abLoopEndMs: Long? = null,
+    activeAutoEqLabel: String? = null,
+    autoSwitchEqEnabled: Boolean = false,
     romajiEnabled: Boolean,
     lyricsDisplayMode: LyricsDisplayMode,
     lyricsTranslateLang: String,
@@ -249,6 +253,8 @@ fun NowPlayingScreen(
     onPrevious: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onCycleAbLoop: () -> Unit = {},
+    onOpenAutoEqSettings: () -> Unit = {},
     onSeek: (Long) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
@@ -937,6 +943,10 @@ fun NowPlayingScreen(
                             crossfadeSecs = crossfadeSecs,
                             microFadeIn = microFadeIn,
                             customProfiles = customProfiles,
+                            activeAutoEqLabel = activeAutoEqLabel,
+                            autoSwitchEqEnabled = autoSwitchEqEnabled,
+                            activeDeviceName = outputTelemetry.deviceName,
+                            onOpenAutoEqSettings = onOpenAutoEqSettings,
                             onSetPlaybackSpeed = onSetPlaybackSpeed,
                             onSetCrossfadeSecs = onSetCrossfadeSecs,
                             onToggleMicroFade = onToggleMicroFade,
@@ -961,10 +971,15 @@ fun NowPlayingScreen(
                 val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
                 val playBtnDiameter = if (compactControls) 54.dp else 64.dp
 
+                val loopAFrac = abLoopStartMs?.let { (it.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) }
+                val loopBFrac = abLoopEndMs?.let { (it.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) }
+
                 WavySeekBar(
                     progress = progress,
                     isPlaying = isPlaying,
                     durationMs = durationMs,
+                    loopStartFraction = loopAFrac,
+                    loopEndFraction = loopBFrac,
                     onSeek = { ratio -> onSeek((ratio * safeDuration).toLong()) }
                 )
 
@@ -974,16 +989,46 @@ fun NowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(formatDuration(positionMs), color = colors.textMuted, fontSize = 11.sp)
-                    Text(
-                        text = "${outputTelemetry.encodingLabel} • ${outputTelemetry.sampleRateHz / 1000f}k",
-                        color = colors.accent.copy(alpha = 0.9f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onOpenAudioInfo() }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${outputTelemetry.encodingLabel} • ${outputTelemetry.sampleRateHz / 1000f}k",
+                            color = colors.accent.copy(alpha = 0.9f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenAudioInfo() }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                        // ID: Pil kontrol A–B Loop interaktif (Mati -> Titik A -> Titik A–B aktif -> Reset) | EN: Interactive A–B Loop control pill (Off -> Point A -> Active A–B -> Reset)
+                        val loopGold = Color(0xFFF4B942)
+                        val abLabel = when {
+                            abLoopStartMs != null && abLoopEndMs != null ->
+                                "A–B ${formatDuration(abLoopStartMs)}–${formatDuration(abLoopEndMs)} ✕"
+                            abLoopStartMs != null ->
+                                "A ${formatDuration(abLoopStartMs)} → B?"
+                            else -> "A-B"
+                        }
+                        val abActive = abLoopStartMs != null
+                        Text(
+                            text = abLabel,
+                            color = if (abActive) loopGold else colors.textMuted,
+                            fontSize = 10.sp,
+                            fontWeight = if (abActive) FontWeight.Bold else FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (abActive) loopGold.copy(alpha = 0.18f) else colors.cardBg.copy(alpha = 0.7f))
+                                .border(1.dp, if (abActive) loopGold.copy(alpha = 0.75f) else colors.border, RoundedCornerShape(50))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCycleAbLoop()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                     Text(formatDuration(durationMs), color = colors.textMuted, fontSize = 11.sp)
                 }
 
@@ -2203,6 +2248,10 @@ private fun EqualizerStage(
     crossfadeSecs: Float,
     microFadeIn: Boolean,
     customProfiles: List<CustomEqProfile>,
+    activeAutoEqLabel: String? = null,
+    autoSwitchEqEnabled: Boolean = false,
+    activeDeviceName: String = "Speaker",
+    onOpenAutoEqSettings: () -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit,
     onSetCrossfadeSecs: (Float) -> Unit,
     onToggleMicroFade: (Boolean) -> Unit,
@@ -2214,6 +2263,10 @@ private fun EqualizerStage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(getDspSettings()) }
+    // ID: Segarkan fader EQ otomatis saat Auto-Switch EQ mengganti profil karena perubahan perangkat | EN: Automatically refresh EQ sliders when Auto-Switch EQ swaps profile on device change
+    LaunchedEffect(activeAutoEqLabel) {
+        settings = getDspSettings()
+    }
     var showSaveProfileDialog by remember { mutableStateOf(false) }
     var profileNameInput by remember { mutableStateOf("") }
     var autoeqMessage by remember { mutableStateOf<String?>(null) }
@@ -2298,6 +2351,41 @@ private fun EqualizerStage(
                     colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
                 )
             }
+        }
+
+        // ID: Bilah status & pintasan cepat Auto-Switch EQ per Perangkat Output | EN: Quick Auto-Switch EQ per Output Device status & shortcut bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (autoSwitchEqEnabled) colors.accentSoftBg else colors.cardBg)
+                .border(1.dp, if (autoSwitchEqEnabled) colors.accent.copy(alpha = 0.55f) else colors.border, RoundedCornerShape(10.dp))
+                .clickable { onOpenAutoEqSettings() }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Tune, contentDescription = null, tint = if (autoSwitchEqEnabled) colors.accent else colors.textSecondary, modifier = Modifier.size(16.dp))
+                Text(
+                    text = activeAutoEqLabel ?: if (autoSwitchEqEnabled) {
+                        "${tr("Auto-EQ Aktif", "Auto-EQ Active")} • $activeDeviceName"
+                    } else {
+                        tr("Auto-Switch EQ per Perangkat ($activeDeviceName)", "Auto-Switch EQ by Device ($activeDeviceName)")
+                    },
+                    color = if (autoSwitchEqEnabled) colors.accent else colors.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = tr("Atur", "Setup"),
+                color = colors.accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
 
         // ID: Pengalih 2 sub-tab bergaya Poweramp: Equalizer 10-Band vs Nada & DSP

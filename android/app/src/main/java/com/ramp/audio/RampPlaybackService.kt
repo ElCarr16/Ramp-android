@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -36,11 +37,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import uniffi.ramp_core.AudioDecoder
+import uniffi.ramp_core.EqPreset
 import uniffi.ramp_core.OutputEncoding
 import uniffi.ramp_core.QualityTier
 import uniffi.ramp_core.TrackMetadata
 import uniffi.ramp_core.extractCoverArtFromFd
 import uniffi.ramp_core.getDspSettings
+import uniffi.ramp_core.getEqPresetGains
 import uniffi.ramp_core.setActiveTrackReplayGain
 import uniffi.ramp_core.updateDspSettings
 import java.nio.ByteBuffer
@@ -81,7 +84,10 @@ data class PlaybackUiState(
     val sleepRemainingMs: Long? = null,
     val outputTelemetry: ActiveOutputTelemetry = ActiveOutputTelemetry(),
     val playbackSpeed: Float = 1.0f,
-    val crossfadeSecs: Float = 0.0f
+    val crossfadeSecs: Float = 0.0f,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
+    val activeAutoEqLabel: String? = null
 )
 
 /**
@@ -135,13 +141,37 @@ class RampPlaybackService : Service() {
     private var outputConfig: AudioOutputConfig = AudioOutputConfig()
     @Volatile private var audioFocusMode: AudioFocusMode = AudioFocusMode.PAUSE
     @Volatile private var bitPerfectMode: Boolean = false
+    @Volatile private var gaplessPlayback: Boolean = true
+    @Volatile private var autoSwitchEqByDevice: Boolean = false
+    @Volatile private var deviceEqAssignments: Map<String, String> = emptyMap()
+    @Volatile private var customEqProfiles: List<CustomEqProfile> = emptyList()
+    @Volatile private var lastAppliedDeviceCategory: AudioDeviceCategory? = null
     @Volatile private var playbackSpeed: Float = 1.0f
     @Volatile private var crossfadeSecs: Float = 0.0f
     @Volatile private var microFadeIn: Boolean = true
+    @Volatile private var abLoopStartMs: Long = -1L
+    @Volatile private var abLoopEndMs: Long = -1L
+
+    /**
+     * [ID] Buffer pra-muat trek berikutnya untuk transisi True Gapless 0 ms.
+     * [EN] Pre-loaded next-track bundle enabling zero-gap True Gapless handoff.
+     */
+    private data class PreloadedTrack(
+        val queueIndex: Int,
+        val track: TrackMetadata,
+        val decoder: AudioDecoder,
+        val srcRate: Int,
+        val channels: Int,
+        val durationMs: Long,
+        val coverBitmap: Bitmap?
+    )
 
     private var decoder: AudioDecoder? = null
     private var audioTrack: AudioTrack? = null
     private var playbackThread: Thread? = null
+    private var preloadedNext: PreloadedTrack? = null
+    private val preloadLock = Any()
+    private val isPreloading = AtomicBoolean(false)
 
     // ID: Primitif sinkronisasi atomik & monitor kunci antara UI dan thread audio | EN: Atomic synchronization flags & monitor lock coordinating UI and audio threads
     private val isPlayingFlag = AtomicBoolean(false)
@@ -150,6 +180,17 @@ class RampPlaybackService : Service() {
     private val hasAudioFocus = AtomicBoolean(false)
     private val pendingSeekMs = AtomicLong(-1L)
     private val decoderLock = Any()
+
+    // ID: Pendengar perubahan perangkat output (USB DAC, Bluetooth, Wired, Speaker) untuk Auto-Switch EQ | EN: Hardware output device change callback (USB DAC, Bluetooth, Wired, Speaker) for Auto-Switch EQ
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshOutputDeviceAndAutoEq(forceEq = false)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshOutputDeviceAndAutoEq(forceEq = false)
+        }
+    }
 
     // ID: Penjadwal hitungan mundur sleep timer (tick 1 detik di Main Looper) | EN: Sleep-timer countdown ticker (1-second interval on Main Looper)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -242,6 +283,10 @@ class RampPlaybackService : Service() {
         outputConfig = saved.outputConfig
         audioFocusMode = saved.audioFocusMode
         bitPerfectMode = saved.bitPerfectMode
+        gaplessPlayback = saved.gaplessPlayback
+        autoSwitchEqByDevice = saved.autoSwitchEqByDevice
+        deviceEqAssignments = saved.deviceEqAssignments
+        customEqProfiles = saved.customEqProfiles
         playbackSpeed = saved.playbackSpeed
         crossfadeSecs = saved.crossfadeSecs
         microFadeIn = saved.microFadeIn
@@ -265,6 +310,8 @@ class RampPlaybackService : Service() {
         }
 
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
+        refreshOutputDeviceAndAutoEq(forceEq = true)
     }
 
     /** [ID] Mengembalikan [LocalBinder] ke klien terikat. | [EN] Returns [LocalBinder] to bound clients. */
@@ -302,12 +349,94 @@ class RampPlaybackService : Service() {
         outputConfig = data.outputConfig
         audioFocusMode = data.audioFocusMode
         bitPerfectMode = data.bitPerfectMode
+        gaplessPlayback = data.gaplessPlayback
+        autoSwitchEqByDevice = data.autoSwitchEqByDevice
+        deviceEqAssignments = data.deviceEqAssignments
+        customEqProfiles = data.customEqProfiles
         playbackSpeed = data.playbackSpeed
         crossfadeSecs = data.crossfadeSecs
         microFadeIn = data.microFadeIn
         _uiState.value = _uiState.value.copy(
             playbackSpeed = playbackSpeed,
             crossfadeSecs = crossfadeSecs
+        )
+        refreshOutputDeviceAndAutoEq(forceEq = false)
+    }
+
+    /** [ID] Mengaktifkan/menonaktifkan True Gapless Playback (pra-muat trek berikutnya). | [EN] Enables or disables True Gapless Playback (next-track preloading). */
+    fun setGaplessPlayback(enabled: Boolean) {
+        gaplessPlayback = enabled
+        if (!enabled) clearPreloadedNext()
+    }
+
+    /**
+     * [ID] Memperbarui konfigurasi Auto-Switch EQ per perangkat output dan langsung menerapkan
+     * profil untuk perangkat aktif saat ini.
+     * [EN] Updates per-device Auto-Switch EQ configuration and immediately applies the matching
+     * profile for the currently connected output device.
+     */
+    fun updateAutoEqConfig(
+        enabled: Boolean,
+        assignments: Map<String, String>,
+        profiles: List<CustomEqProfile>
+    ) {
+        autoSwitchEqByDevice = enabled
+        deviceEqAssignments = assignments
+        customEqProfiles = profiles
+        refreshOutputDeviceAndAutoEq(forceEq = true)
+    }
+
+    /**
+     * [ID] Siklus tombol A–B Loop: Mati -> Tetapkan Titik A -> Tetapkan Titik B (aktif) -> Reset.
+     * [EN] Cycles A–B Loop state: Off -> Set Point A -> Set Point B (active) -> Reset.
+     */
+    fun cycleAbLoop() {
+        val dur = _uiState.value.durationMs
+        if (decoder == null || dur <= 1_000L) return
+        val curPos = _positionMs.value.coerceIn(0L, dur)
+        when {
+            abLoopStartMs < 0L -> {
+                abLoopStartMs = curPos
+                abLoopEndMs = -1L
+            }
+            abLoopEndMs < 0L -> {
+                var a = abLoopStartMs
+                var b = curPos
+                if (b < a) {
+                    val tmp = a
+                    a = b
+                    b = tmp
+                }
+                if (b - a < 500L) {
+                    b = (a + 1_000L).coerceAtMost(dur)
+                }
+                abLoopStartMs = a
+                abLoopEndMs = b
+                // ID: Jika posisi melampaui B, langsung kembali ke A agar loop terasa instan | EN: If position already passed B, jump to A immediately
+                if (curPos >= b) {
+                    seekTo(a)
+                }
+            }
+            else -> {
+                abLoopStartMs = -1L
+                abLoopEndMs = -1L
+            }
+        }
+        syncAbLoopUiState()
+    }
+
+    /** [ID] Menghapus/mematikan A–B Loop aktif. | [EN] Clears and disables the active A–B Loop. */
+    fun clearAbLoop() {
+        abLoopStartMs = -1L
+        abLoopEndMs = -1L
+        syncAbLoopUiState()
+    }
+
+    /** [ID] Menyinkronkan titik A–B Loop ke [PlaybackUiState]. | [EN] Syncs A–B Loop markers into [PlaybackUiState]. */
+    private fun syncAbLoopUiState() {
+        _uiState.value = _uiState.value.copy(
+            abLoopStartMs = abLoopStartMs.takeIf { it >= 0L },
+            abLoopEndMs = abLoopEndMs.takeIf { it >= 0L }
         )
     }
 
@@ -386,6 +515,7 @@ class RampPlaybackService : Service() {
     /** [ID] Mengganti antrean dengan [tracks] dan langsung memutar dari [startIndex]. | [EN] Replaces the queue with [tracks] and starts playback at [startIndex]. */
     fun playQueue(tracks: List<TrackMetadata>, startIndex: Int) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        clearPreloadedNext()
         queue = tracks.toList()
         currentIndex = startIndex
         startTrackAt(currentIndex, initialSeekMs = 0L, autoPlay = true)
@@ -398,6 +528,7 @@ class RampPlaybackService : Service() {
     fun prepareRestoredTrack(tracks: List<TrackMetadata>, startIndex: Int, positionMs: Long) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         if (_uiState.value.currentTrack != null) return
+        clearPreloadedNext()
         queue = tracks.toList()
         currentIndex = startIndex
         startTrackAt(currentIndex, initialSeekMs = positionMs, autoPlay = false)
@@ -406,6 +537,7 @@ class RampPlaybackService : Service() {
     /** [ID] Melompat dan memutar trek pada indeks [index] di antrean aktif. | [EN] Jumps to and plays the track at queue [index]. */
     fun jumpToQueueIndex(index: Int) {
         if (index !in queue.indices) return
+        clearPreloadedNext()
         currentIndex = index
         startTrackAt(index, initialSeekMs = 0L, autoPlay = true)
     }
@@ -422,6 +554,7 @@ class RampPlaybackService : Service() {
             playQueue(tracks, 0)
             return
         }
+        clearPreloadedNext()
         val mutable = queue.toMutableList()
         val insertPos = (currentIndex + 1).coerceAtMost(mutable.size)
         mutable.addAll(insertPos, tracks)
@@ -436,6 +569,7 @@ class RampPlaybackService : Service() {
             playQueue(tracks, 0)
             return
         }
+        clearPreloadedNext()
         val mutable = queue.toMutableList()
         mutable.addAll(tracks)
         queue = mutable
@@ -518,12 +652,14 @@ class RampPlaybackService : Service() {
 
     /** [ID] Mengaktifkan/menonaktifkan mode acak (shuffle). | [EN] Toggles shuffle mode. */
     fun toggleShuffle() {
+        clearPreloadedNext()
         val next = !_uiState.value.shuffleEnabled
         _uiState.value = _uiState.value.copy(shuffleEnabled = next)
     }
 
     /** [ID] Mengganti mode repeat secara siklik: `OFF -> ALL -> ONE -> OFF`. | [EN] Cycles repeat mode: `OFF -> ALL -> ONE -> OFF`. */
     fun cycleRepeatMode() {
+        clearPreloadedNext()
         val next = when (_uiState.value.repeatMode) {
             RepeatMode.OFF -> RepeatMode.ALL
             RepeatMode.ALL -> RepeatMode.ONE
@@ -746,6 +882,101 @@ class RampPlaybackService : Service() {
         return Triple(fallback, OutputEncoding.PCM16, 44_100)
     }
 
+    /** [ID] Menentukan indeks trek berikutnya untuk pra-muat Gapless sesuai RepeatMode & Shuffle. | [EN] Resolves the next queue index for Gapless preloading honoring RepeatMode & Shuffle. */
+    private fun resolveNextQueueIndex(): Int {
+        if (queue.isEmpty()) return -1
+        val state = _uiState.value
+        return when {
+            state.repeatMode == RepeatMode.ONE -> currentIndex
+            state.shuffleEnabled && queue.size > 1 -> {
+                var candidate = kotlin.random.Random.nextInt(queue.size)
+                while (candidate == currentIndex) {
+                    candidate = kotlin.random.Random.nextInt(queue.size)
+                }
+                candidate
+            }
+            currentIndex + 1 < queue.size -> currentIndex + 1
+            state.repeatMode == RepeatMode.ALL -> 0
+            else -> -1
+        }
+    }
+
+    /** [ID] Menghapus dan membebaskan dekoder pra-muat yang belum dipakai agar bebas kebocoran FD. | [EN] Clears and destroys any unused preloaded decoder to prevent FD leaks. */
+    private fun clearPreloadedNext() {
+        val old = synchronized(preloadLock) {
+            val prev = preloadedNext
+            preloadedNext = null
+            prev
+        }
+        try {
+            old?.decoder?.destroy()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * [ID] Memicu pra-muat trek berikutnya di thread latar (`RAMP-PreloadThread`) untuk True Gapless.
+     * [EN] Launches background preloading of the next track (`RAMP-PreloadThread`) for True Gapless playback.
+     */
+    private fun triggerPreloadNextIfNeeded() {
+        if (!gaplessPlayback || crossfadeSecs > 0.05f) return
+        if (synchronized(preloadLock) { preloadedNext != null }) return
+        if (!isPreloading.compareAndSet(false, true)) return
+
+        val nextIdx = resolveNextQueueIndex()
+        val nextTrack = queue.getOrNull(nextIdx)
+        if (nextIdx < 0 || nextTrack == null) {
+            isPreloading.set(false)
+            return
+        }
+        val expectedQueueRef = queue
+
+        Thread({
+            try {
+                if (isStoppedFlag.get() || queue !== expectedQueueRef) return@Thread
+                val pfd = try {
+                    contentResolver.openFileDescriptor(Uri.parse(nextTrack.uri), "r")
+                } catch (_: Exception) {
+                    null
+                } ?: return@Thread
+                val opened = try {
+                    AudioDecoder.openFd(pfd.detachFd(), nextTrack.fileName)
+                } catch (_: Exception) {
+                    return@Thread
+                }
+                if (isStoppedFlag.get() || queue !== expectedQueueRef) {
+                    try { opened.destroy() } catch (_: Exception) {}
+                    return@Thread
+                }
+                val sRate = opened.sampleRate().toInt().coerceAtLeast(8_000)
+                val ch = opened.channels().toInt().coerceIn(1, 2)
+                val dur = opened.durationMs().toLong().coerceAtLeast(nextTrack.durationMs.toLong())
+                val cover = loadNotificationCoverBitmap(nextTrack)
+                val bundle = PreloadedTrack(
+                    queueIndex = nextIdx,
+                    track = nextTrack,
+                    decoder = opened,
+                    srcRate = sRate,
+                    channels = ch,
+                    durationMs = dur,
+                    coverBitmap = cover
+                )
+                val discarded = synchronized(preloadLock) {
+                    if (isStoppedFlag.get() || queue !== expectedQueueRef || !gaplessPlayback) {
+                        bundle
+                    } else {
+                        val prev = preloadedNext
+                        preloadedNext = bundle
+                        prev
+                    }
+                }
+                try { discarded?.decoder?.destroy() } catch (_: Exception) {}
+            } finally {
+                isPreloading.set(false)
+            }
+        }, "RAMP-PreloadThread").start()
+    }
+
     /**
      * [ID] Memuat trek pada [index], membuka FD ke dekoder Rust (`AudioDecoder.openFd`),
      * membangun `AudioTrack`, menghitung telemetri/perangkat output, dan menjalankan loop pemutaran
@@ -754,13 +985,23 @@ class RampPlaybackService : Service() {
      * computes output telemetry/device info, and launches the real-time `RAMP-AudioThread` loop
      * at `THREAD_PRIORITY_AUDIO`.
      */
-    private fun startTrackAt(index: Int, initialSeekMs: Long, autoPlay: Boolean) {
-        val track = queue.getOrNull(index) ?: return
+    private fun startTrackAt(
+        index: Int,
+        initialSeekMs: Long,
+        autoPlay: Boolean,
+        preloaded: PreloadedTrack? = null
+    ) {
+        val track = preloaded?.track ?: queue.getOrNull(index) ?: return
         resumeOnFocusGain.set(false)
-        stopAudioEngine()
+        abLoopStartMs = -1L
+        abLoopEndMs = -1L
+        stopAudioEngine(keepPreloaded = preloaded != null)
 
         if (autoPlay) {
-            if (!requestAudioFocus()) return
+            if (!requestAudioFocus()) {
+                preloaded?.decoder?.destroy()
+                return
+            }
             mediaSession.isActive = true
         } else {
             // ID: Jangan pegang AudioFocus saat memuat sesi terjeda (prepareRestoredTrack) | EN: Do not hold AudioFocus when restoring a paused session
@@ -770,17 +1011,18 @@ class RampPlaybackService : Service() {
         // ID: Terapkan gain normalisasi ReplayGain trek & album ke DSP Rust | EN: Apply per-track & album ReplayGain offsets to Rust DSP
         setActiveTrackReplayGain(track.rgTrackGainDb, track.rgAlbumGainDb)
 
-        // ID: Buka FD baca dan serahkan kepemilikannya ke dekoder native Rust | EN: Open read-only FD and transfer ownership to native Rust decoder
-        val pfd = try {
-            contentResolver.openFileDescriptor(Uri.parse(track.uri), "r")
-        } catch (_: Exception) {
-            null
-        } ?: return
-
-        val openedDecoder = try {
-            AudioDecoder.openFd(pfd.detachFd(), track.fileName)
-        } catch (_: Exception) {
-            return
+        // ID: Gunakan dekoder pra-muat bila tersedia (Warm Gapless), atau buka FD baru ke Rust | EN: Reuse preloaded decoder if supplied (Warm Gapless), else open a fresh FD in Rust
+        val openedDecoder = preloaded?.decoder ?: run {
+            val pfd = try {
+                contentResolver.openFileDescriptor(Uri.parse(track.uri), "r")
+            } catch (_: Exception) {
+                null
+            } ?: return
+            try {
+                AudioDecoder.openFd(pfd.detachFd(), track.fileName)
+            } catch (_: Exception) {
+                return
+            }
         }
 
         if (initialSeekMs > 0L) {
@@ -788,9 +1030,9 @@ class RampPlaybackService : Service() {
         }
 
         // ID: Kunci sample rate native saat mode Bit-Perfect atau NATIVE aktif | EN: Lock native sample rate when Bit-Perfect or NATIVE mode is active
-        val srcRate = openedDecoder.sampleRate().toInt().coerceAtLeast(8_000)
-        val channels = openedDecoder.channels().toInt().coerceIn(1, 2)
-        val durationMs = openedDecoder.durationMs().toLong().coerceAtLeast(track.durationMs.toLong())
+        val srcRate = preloaded?.srcRate ?: openedDecoder.sampleRate().toInt().coerceAtLeast(8_000)
+        val channels = preloaded?.channels ?: openedDecoder.channels().toInt().coerceIn(1, 2)
+        val durationMs = preloaded?.durationMs ?: openedDecoder.durationMs().toLong().coerceAtLeast(track.durationMs.toLong())
         val targetRate = if (bitPerfectMode || outputConfig.sampleRate == SampleRatePref.NATIVE) {
             srcRate
         } else {
@@ -807,8 +1049,8 @@ class RampPlaybackService : Service() {
         // ID: Paksa kecepatan 1.0x saat Bit-Perfect agar bebas time-stretcher | EN: Force 1.0x speed in Bit-Perfect mode to bypass time-stretching
         applyPlaybackSpeed(newTrack, if (bitPerfectMode) 1.0f else playbackSpeed)
 
-        // ID: Dekode cover art (<= 512px) untuk lockscreen & notifikasi | EN: Decode cover art (<= 512px) for lockscreen & notification
-        currentCoverBitmap = loadNotificationCoverBitmap(track)
+        // ID: Gunakan cover pra-muat atau dekode cover art (<= 512px) untuk lockscreen & notifikasi | EN: Reuse preloaded cover or decode cover art (<= 512px) for lockscreen & notification
+        currentCoverBitmap = preloaded?.coverBitmap ?: loadNotificationCoverBitmap(track)
 
         synchronized(decoderLock) {
             decoder = openedDecoder
@@ -819,7 +1061,7 @@ class RampPlaybackService : Service() {
         isPlayingFlag.set(autoPlay)
         pendingSeekMs.set(-1L)
 
-        // ID: Hitung buffer, estimasi latensi (ms), dan deteksi perangkat output | EN: Compute buffer metrics, estimated latency (ms), and active output device
+        // ID: Hitung buffer, estimasi latensi (ms), deteksi perangkat output & Auto-Switch EQ | EN: Compute buffer metrics, estimated latency (ms), active output device & Auto-Switch EQ
         val bytesPerFrame = channels * when (activeEncoding) {
             OutputEncoding.PCM16 -> 2
             OutputEncoding.PCM24_PACKED -> 3
@@ -827,7 +1069,8 @@ class RampPlaybackService : Service() {
         }
         val bufFrames = newTrack.bufferSizeInFrames.coerceAtLeast(1)
         val latencyMs = ((bufFrames * 1000L) / activeSampleRate.coerceAtLeast(8_000)).toInt()
-        val (devName, devType) = detectActiveOutputDevice(newTrack)
+        val (devName, devType, devCat) = detectActiveOutputDevice(newTrack)
+        applyAutoEqForDevice(devCat, force = false)
 
         val telemetry = ActiveOutputTelemetry(
             encodingLabel = encodingDisplayName(activeEncoding),
@@ -840,7 +1083,9 @@ class RampPlaybackService : Service() {
             estimatedLatencyMs = latencyMs,
             deviceName = devName,
             deviceTypeLabel = devType,
-            bitPerfectActive = bitPerfectMode && activeSampleRate == srcRate && !getDspSettings().enabled
+            deviceCategory = devCat,
+            bitPerfectActive = bitPerfectMode && activeSampleRate == srcRate && !getDspSettings().enabled,
+            gaplessActive = preloaded != null
         )
 
         _positionMs.value = initialSeekMs
@@ -852,7 +1097,9 @@ class RampPlaybackService : Service() {
             queue = queue,
             queueSize = queue.size,
             currentIndex = index,
-            outputTelemetry = telemetry
+            outputTelemetry = telemetry,
+            abLoopStartMs = null,
+            abLoopEndMs = null
         )
 
         if (autoPlay) {
@@ -862,9 +1109,6 @@ class RampPlaybackService : Service() {
         updateMediaSessionMetadata(track, durationMs, currentCoverBitmap)
         updateMediaSessionPlaybackState()
 
-        // ID: 0 = tanpa resampling di Rust; selain itu Rust meresample ke target Hz | EN: 0 = no Rust resampling; otherwise Rust resamples to target Hz
-        val resampleParam = if (activeSampleRate == srcRate) 0u else activeSampleRate.toUInt()
-
         // ID: Loop pemutaran AudioTrack real-time pada thread prioritas audio | EN: Real-time AudioTrack playback loop on high-priority audio thread
         playbackThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -872,6 +1116,8 @@ class RampPlaybackService : Service() {
             var lastSessionSync = 0L
             var floatScratch = FloatArray(0)
             var crossfadeTriggered = false
+            var activeDurationMs = durationMs
+            var activeResampleParam = if (activeSampleRate == srcRate) 0u else activeSampleRate.toUInt()
 
             while (!isStoppedFlag.get()) {
                 // ID: 1. Tangani seek tertunda: seek dekoder & flush buffer AudioTrack | EN: 1. Handle pending seek: reposition decoder & flush AudioTrack
@@ -897,24 +1143,44 @@ class RampPlaybackService : Service() {
 
                 // ID: 3. Baca 1024 frame PCM terenkode dari pipeline DSP/resampler Rust | EN: 3. Read 1024 encoded PCM frames from Rust DSP/resampler pipeline
                 val pcmBytes: ByteArray
-                val posMs: Long
+                var posMs: Long
                 val isEof: Boolean
                 synchronized(decoderLock) {
                     val dec = decoder ?: return@Thread
-                    pcmBytes = dec.readPcmEncoded(1024u, activeEncoding, resampleParam, microFadeIn)
+                    pcmBytes = dec.readPcmEncoded(1024u, activeEncoding, activeResampleParam, microFadeIn)
                     posMs = dec.positionMs().toLong()
                     isEof = dec.isEof()
                 }
 
+                // ID: 3b. Cek batas A–B Loop presisi tinggi (~20 ms) dan lompat mulus kembali ke titik A | EN: 3b. High-precision (~20 ms) A–B Loop boundary check & smooth jump back to point A
+                val loopA = abLoopStartMs
+                val loopB = abLoopEndMs
+                if (loopA >= 0L && loopB > loopA && posMs >= loopB) {
+                    synchronized(decoderLock) {
+                        decoder?.seekMs(loopA.toULong())
+                        decoder?.triggerMicroFade(microFadeIn)
+                        audioTrack?.flush()
+                    }
+                    posMs = loopA
+                    _positionMs.value = loopA
+                    continue
+                }
+
+                // ID: 3c. Picu pra-muat trek berikutnya <= 8 detik sebelum akhir untuk True Gapless | EN: 3c. Trigger next-track preload <= 8 s before EOF for True Gapless playback
+                val remainingMs = activeDurationMs - posMs
+                if (gaplessPlayback && crossfadeSecs <= 0.05f && loopB < 0L && remainingMs in 1L..8_000L) {
+                    triggerPreloadNextIfNeeded()
+                }
+
                 // ID: 4. Terapkan amplop volume crossfade (fade-in awal & fade-out akhir) | EN: 4. Apply smooth crossfade volume ramp (intro fade-in & outro fade-out)
                 val cfMs = (crossfadeSecs * 1000f).toLong()
-                if (cfMs > 0L && durationMs > cfMs * 2) {
+                if (cfMs > 0L && activeDurationMs > cfMs * 2) {
                     val trackOut = audioTrack
                     if (posMs < cfMs) {
                         val vol = (posMs.toFloat() / cfMs.toFloat()).coerceIn(0.05f, 1.0f)
                         trackOut?.setVolume(vol)
-                    } else if (durationMs - posMs <= cfMs) {
-                        val rem = (durationMs - posMs).coerceAtLeast(0L)
+                    } else if (activeDurationMs - posMs <= cfMs) {
+                        val rem = (activeDurationMs - posMs).coerceAtLeast(0L)
                         val vol = (rem.toFloat() / cfMs.toFloat()).coerceIn(0.05f, 1.0f)
                         trackOut?.setVolume(vol)
                         if (!crossfadeTriggered && rem <= 300L) {
@@ -955,22 +1221,98 @@ class RampPlaybackService : Service() {
                     }
                 }
 
-                // ID: 7. Tangani transisi akhir trek (EOF) pada Main Looper | EN: 7. Dispatch end-of-track (EOF) transition on the Main Looper
+                // ID: 7. Tangani akhir trek (EOF): A–B Loop -> True Gapless 0 ms -> Warm Gapless -> Fallback | EN: 7. Handle track EOF: A–B Loop -> 0 ms True Gapless -> Warm Gapless -> Fallback
                 if (isEof && pcmBytes.isEmpty()) {
-                    mainHandler.post { handleTrackEnded() }
-                    break
+                    if (loopA >= 0L && loopB > loopA) {
+                        synchronized(decoderLock) {
+                            decoder?.seekMs(loopA.toULong())
+                            decoder?.triggerMicroFade(microFadeIn)
+                        }
+                        _positionMs.value = loopA
+                        continue
+                    }
+
+                    val pre = if (gaplessPlayback) {
+                        synchronized(preloadLock) {
+                            val p = preloadedNext
+                            preloadedNext = null
+                            p
+                        }
+                    } else null
+
+                    if (pre != null && pre.queueIndex in queue.indices && queue[pre.queueIndex].uri == pre.track.uri) {
+                        val nextTargetRate = if (bitPerfectMode || outputConfig.sampleRate == SampleRatePref.NATIVE) {
+                            pre.srcRate
+                        } else {
+                            outputConfig.sampleRate.hz
+                        }
+                        val nextDesiredEnc = resolveOutputEncoding(pre.track)
+                        val sameHardwareFormat = pre.channels == channels &&
+                            nextTargetRate == activeSampleRate &&
+                            nextDesiredEnc == activeEncoding
+
+                        if (sameHardwareFormat) {
+                            // ID: TRUE GAPLESS (0 ms): tukar dekoder langsung di AudioTrack yang sama tanpa stop/re-init! | EN: TRUE GAPLESS (0 ms): swap Rust decoder seamlessly on the exact same AudioTrack!
+                            synchronized(decoderLock) {
+                                decoder?.destroy()
+                                decoder = pre.decoder
+                            }
+                            setActiveTrackReplayGain(pre.track.rgTrackGainDb, pre.track.rgAlbumGainDb)
+                            activeDurationMs = pre.durationMs
+                            activeResampleParam = if (activeSampleRate == pre.srcRate) 0u else activeSampleRate.toUInt()
+                            currentIndex = pre.queueIndex
+                            currentCoverBitmap = pre.coverBitmap
+                            crossfadeTriggered = false
+                            abLoopStartMs = -1L
+                            abLoopEndMs = -1L
+                            _positionMs.value = 0L
+
+                            mainHandler.post {
+                                val prevTel = _uiState.value.outputTelemetry
+                                _uiState.value = _uiState.value.copy(
+                                    currentTrack = pre.track,
+                                    isPlaying = true,
+                                    positionMs = 0L,
+                                    durationMs = pre.durationMs,
+                                    currentIndex = pre.queueIndex,
+                                    abLoopStartMs = null,
+                                    abLoopEndMs = null,
+                                    outputTelemetry = prevTel.copy(
+                                        sourceSampleRateHz = pre.srcRate,
+                                        sourceBitDepth = pre.track.bitDepth?.toInt() ?: 16,
+                                        bitPerfectActive = bitPerfectMode && activeSampleRate == pre.srcRate && !getDspSettings().enabled,
+                                        gaplessActive = true
+                                    )
+                                )
+                                updateMediaSessionMetadata(pre.track, pre.durationMs, pre.coverBitmap)
+                                updateSessionAndNotification()
+                            }
+                            continue
+                        } else {
+                            // ID: WARM GAPLESS: format/sample rate berubah, pakai ulang dekoder pra-muat tanpa probing ulang | EN: WARM GAPLESS: format/sample rate changed, reuse pre-opened decoder without re-probing
+                            mainHandler.post {
+                                currentIndex = pre.queueIndex
+                                startTrackAt(pre.queueIndex, initialSeekMs = 0L, autoPlay = true, preloaded = pre)
+                            }
+                            break
+                        }
+                    } else {
+                        try { pre?.decoder?.destroy() } catch (_: Exception) {}
+                        mainHandler.post { handleTrackEnded() }
+                        break
+                    }
                 }
             }
         }, "RAMP-AudioThread").apply { start() }
     }
 
     /**
-     * [ID] Mendeteksi nama dan jenis perangkat output audio aktif: memprioritaskan `track.routedDevice`,
-     * lalu fallback ke daftar perangkat `AudioManager` (USB DAC -> Bluetooth A2DP/BLE -> Wired -> Speaker).
-     * [EN] Detects active audio output device name and category: prefers `track.routedDevice`,
-     * falling back to `AudioManager` outputs (USB DAC -> Bluetooth A2DP/BLE -> Wired -> Speaker).
+     * [ID] Mendeteksi nama, label jenis, dan [AudioDeviceCategory] perangkat output audio aktif:
+     * memprioritaskan `track.routedDevice`, lalu fallback ke daftar perangkat `AudioManager`.
+     * [EN] Detects active audio output device name, type label, and [AudioDeviceCategory]:
+     * prefers `track.routedDevice`, falling back to `AudioManager` output devices.
      */
-    private fun detectActiveOutputDevice(track: AudioTrack?): Pair<String, String> {
+    private fun detectActiveOutputDevice(track: AudioTrack?): Triple<String, String, AudioDeviceCategory> {
         return try {
             val routed = track?.routedDevice
             val candidate = routed ?: run {
@@ -989,24 +1331,108 @@ class RampPlaybackService : Service() {
                     it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 }
             }
-            if (candidate == null) return "Android Audio Output" to "Speaker"
-            val typeLabel = when (candidate.type) {
+            if (candidate == null) {
+                return Triple("Android Audio Output", "Speaker", AudioDeviceCategory.SPEAKER)
+            }
+            val (typeLabel, category) = when (candidate.type) {
                 AudioDeviceInfo.TYPE_USB_DEVICE,
                 AudioDeviceInfo.TYPE_USB_HEADSET,
-                AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB DAC"
+                AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB DAC" to AudioDeviceCategory.USB_DAC
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth"
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth" to AudioDeviceCategory.BLUETOOTH
                 AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired Audio"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired Audio" to AudioDeviceCategory.WIRED
                 AudioDeviceInfo.TYPE_HDMI,
-                AudioDeviceInfo.TYPE_HDMI_ARC -> "HDMI"
-                else -> "Speaker"
+                AudioDeviceInfo.TYPE_HDMI_ARC -> "HDMI" to AudioDeviceCategory.WIRED
+                else -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && candidate.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        "Bluetooth" to AudioDeviceCategory.BLUETOOTH
+                    } else {
+                        "Speaker" to AudioDeviceCategory.SPEAKER
+                    }
+                }
             }
             val name = candidate.productName?.toString()?.takeIf { it.isNotBlank() } ?: typeLabel
-            name to typeLabel
+            Triple(name, typeLabel, category)
         } catch (_: Exception) {
-            "Android Audio Output" to "Speaker"
+            Triple("Android Audio Output", "Speaker", AudioDeviceCategory.SPEAKER)
         }
+    }
+
+    /**
+     * [ID] Memperbarui telemetri perangkat output secara real-time saat perangkat dicolok/dicabut
+     * dan menerapkan Auto-Switch EQ jika aktif.
+     * [EN] Refreshes active output device telemetry when hardware changes and applies Auto-Switch EQ if enabled.
+     */
+    private fun refreshOutputDeviceAndAutoEq(forceEq: Boolean) {
+        val (devName, devType, devCat) = detectActiveOutputDevice(audioTrack)
+        val prevTel = _uiState.value.outputTelemetry
+        _uiState.value = _uiState.value.copy(
+            outputTelemetry = prevTel.copy(
+                deviceName = devName,
+                deviceTypeLabel = devType,
+                deviceCategory = devCat
+            )
+        )
+        applyAutoEqForDevice(devCat, force = forceEq)
+    }
+
+    /**
+     * [ID] Menerapkan profil/preset EQ yang ditetapkan untuk [category] secara lock-free ke DSP Rust.
+     * [EN] Applies the EQ preset/custom profile assigned to [category] lock-free into the Rust DSP.
+     */
+    private fun applyAutoEqForDevice(category: AudioDeviceCategory, force: Boolean) {
+        if (!autoSwitchEqByDevice || bitPerfectMode) {
+            if (_uiState.value.activeAutoEqLabel != null) {
+                _uiState.value = _uiState.value.copy(activeAutoEqLabel = null)
+            }
+            return
+        }
+        if (!force && lastAppliedDeviceCategory == category) return
+        lastAppliedDeviceCategory = category
+
+        val assignmentKey = deviceEqAssignments[category.name]
+        if (assignmentKey.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(activeAutoEqLabel = null)
+            return
+        }
+
+        val cur = getDspSettings()
+        val appliedLabel: String? = when {
+            assignmentKey == "OFF" -> {
+                updateDspSettings(cur.copy(enabled = false))
+                "${category.labelEn}: EQ Off"
+            }
+            assignmentKey.startsWith("PRESET:") -> {
+                val presetName = assignmentKey.removePrefix("PRESET:")
+                val preset = runCatching { EqPreset.valueOf(presetName) }.getOrNull()
+                if (preset != null) {
+                    val gains = getEqPresetGains(preset)
+                    updateDspSettings(cur.copy(enabled = true, preset = preset, bandsDb = gains))
+                    "${category.labelEn}: ${preset.name.replace('_', ' ')}"
+                } else null
+            }
+            assignmentKey.startsWith("CUSTOM:") -> {
+                val profileId = assignmentKey.removePrefix("CUSTOM:")
+                val prof = customEqProfiles.find { it.id == profileId }
+                if (prof != null) {
+                    updateDspSettings(
+                        cur.copy(
+                            enabled = true,
+                            preset = EqPreset.CUSTOM,
+                            bandsDb = prof.bandsDb,
+                            preampDb = prof.preampDb,
+                            bassDb = prof.bassDb,
+                            trebleDb = prof.trebleDb
+                        )
+                    )
+                    "${category.labelEn}: ${prof.name}"
+                } else null
+            }
+            else -> null
+        }
+
+        _uiState.value = _uiState.value.copy(activeAutoEqLabel = appliedLabel)
     }
 
     /**
@@ -1061,11 +1487,12 @@ class RampPlaybackService : Service() {
      * [ID] Menghentikan `RAMP-AudioThread` (`join(400)`) serta merilis `AudioTrack` dan dekoder Rust secara aman.
      * [EN] Gracefully stops `RAMP-AudioThread` (`join(400)`) and releases `AudioTrack` and Rust decoder under [decoderLock].
      */
-    private fun stopAudioEngine() {
+    private fun stopAudioEngine(keepPreloaded: Boolean = false) {
         isStoppedFlag.set(true)
         isPlayingFlag.set(false)
         playbackThread?.join(400)
         playbackThread = null
+        if (!keepPreloaded) clearPreloadedNext()
 
         synchronized(decoderLock) {
             try {
@@ -1243,6 +1670,8 @@ class RampPlaybackService : Service() {
         resumeOnFocusGain.set(false)
         mainHandler.removeCallbacks(sleepTicker)
         stopAudioEngine()
+        clearPreloadedNext()
+        try { audioManager.unregisterAudioDeviceCallback(deviceCallback) } catch (_: Exception) {}
         unregisterReceiver(noisyReceiver)
         abandonAudioFocus()
         mediaSession.isActive = false

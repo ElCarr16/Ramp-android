@@ -290,6 +290,11 @@ class MainActivity : ComponentActivity() {
                         onSetOutputConfig = { cfg -> playbackService?.updateOutputConfig(cfg) },
                         onSetAudioFocusMode = { mode -> playbackService?.setAudioFocusMode(mode) },
                         onSetBitPerfect = { enabled -> playbackService?.setBitPerfectMode(enabled) },
+                        onSetGaplessPlayback = { enabled -> playbackService?.setGaplessPlayback(enabled) },
+                        onUpdateAutoEq = { enabled, assignments, profiles ->
+                            playbackService?.updateAutoEqConfig(enabled, assignments, profiles)
+                        },
+                        onCycleAbLoop = { playbackService?.cycleAbLoop() },
                         onPrepareRestored = { list, idx, pos -> playbackService?.prepareRestoredTrack(list, idx, pos) },
                         onSetPlaybackSpeed = { spd -> playbackService?.setPlaybackSpeed(spd) },
                         onSetCrossfadeSecs = { secs -> playbackService?.setCrossfadeSecs(secs) },
@@ -417,6 +422,9 @@ fun RampLibraryApp(
     onSetOutputConfig: (AudioOutputConfig) -> Unit,
     onSetAudioFocusMode: (AudioFocusMode) -> Unit,
     onSetBitPerfect: (Boolean) -> Unit,
+    onSetGaplessPlayback: (Boolean) -> Unit,
+    onUpdateAutoEq: (Boolean, Map<String, String>, List<CustomEqProfile>) -> Unit,
+    onCycleAbLoop: () -> Unit,
     onPrepareRestored: (List<TrackMetadata>, Int, Long) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
     onSetCrossfadeSecs: (Float) -> Unit,
@@ -507,6 +515,7 @@ fun RampLibraryApp(
     var showSoundHubDialog by remember { mutableStateOf(false) }
     var showAudioInfoDialog by remember { mutableStateOf(false) }
     var showOutputDialog by remember { mutableStateOf(false) }
+    var showAutoEqDialog by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<TrackMetadata?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var exportPending by remember { mutableStateOf<Pair<UserPlaylist, Boolean>?>(null) }
@@ -1761,6 +1770,10 @@ fun RampLibraryApp(
                     playbackSpeed = playbackState.playbackSpeed,
                     crossfadeSecs = playbackState.crossfadeSecs,
                     microFadeIn = userData.microFadeIn,
+                    abLoopStartMs = playbackState.abLoopStartMs,
+                    abLoopEndMs = playbackState.abLoopEndMs,
+                    activeAutoEqLabel = playbackState.activeAutoEqLabel,
+                    autoSwitchEqEnabled = userData.autoSwitchEqByDevice,
                     romajiEnabled = userData.romajiLyricsEnabled,
                     lyricsDisplayMode = userData.lyricsDisplayMode,
                     lyricsTranslateLang = userData.lyricsTranslateLang,
@@ -1779,6 +1792,8 @@ fun RampLibraryApp(
                     onPrevious = onPrevious,
                     onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
+                    onCycleAbLoop = onCycleAbLoop,
+                    onOpenAutoEqSettings = { showAutoEqDialog = true },
                     onSeek = onSeek,
                     onJumpToQueueIndex = onJumpToQueueIndex,
                     onSetSleepTimer = onSetSleepTimer,
@@ -1820,10 +1835,14 @@ fun RampLibraryApp(
                         updateUser { it.copy(lyricsFontScale = clamped) }
                     },
                     onSaveCustomProfile = { prof ->
-                        updateUser { it.copy(customEqProfiles = it.customEqProfiles + prof) }
+                        val nextProfs = userData.customEqProfiles + prof
+                        updateUser { it.copy(customEqProfiles = nextProfs) }
+                        onUpdateAutoEq(userData.autoSwitchEqByDevice, userData.deviceEqAssignments, nextProfs)
                     },
                     onDeleteCustomProfile = { profId ->
-                        updateUser { cur -> cur.copy(customEqProfiles = cur.customEqProfiles.filterNot { it.id == profId }) }
+                        val nextProfs = userData.customEqProfiles.filterNot { it.id == profId }
+                        updateUser { it.copy(customEqProfiles = nextProfs) }
+                        onUpdateAutoEq(userData.autoSwitchEqByDevice, userData.deviceEqAssignments, nextProfs)
                     },
                     onCoverUpdated = {
                         coverRefreshKey++
@@ -1917,6 +1936,7 @@ fun RampLibraryApp(
                 onOpenAudioInfo = { showAudioInfoDialog = true },
                 onOpenOutputEngine = { showOutputDialog = true },
                 onOpenEqualizer = { openEqShortcut() },
+                onOpenAutoEq = { showAutoEqDialog = true },
                 onUpdateCrossfade = { secs ->
                     onSetCrossfadeSecs(secs)
                     updateUser { it.copy(crossfadeSecs = secs) }
@@ -1924,6 +1944,10 @@ fun RampLibraryApp(
                 onToggleMicroFade = { enabled ->
                     onSetMicroFadeIn(enabled)
                     updateUser { it.copy(microFadeIn = enabled) }
+                },
+                onToggleGapless = { enabled ->
+                    onSetGaplessPlayback(enabled)
+                    updateUser { it.copy(gaplessPlayback = enabled) }
                 },
                 onSelectAudioFocus = { mode ->
                     onSetAudioFocusMode(mode)
@@ -1939,6 +1963,27 @@ fun RampLibraryApp(
                     updateUser { it.copy(bitPerfectMode = enabled) }
                 },
                 onDspChanged = { dsp -> UserDataStore.saveAsync(context, latestUserData, dsp) }
+            )
+        }
+
+        // ID: Dialog Auto-Switch EQ per Perangkat Output (USB DAC / Bluetooth / Wired / Speaker) | EN: Per-Device Auto-Switch EQ configuration dialog
+        if (showAutoEqDialog) {
+            DeviceAutoEqDialog(
+                enabled = userData.autoSwitchEqByDevice,
+                assignments = userData.deviceEqAssignments,
+                customProfiles = userData.customEqProfiles,
+                telemetry = playbackState.outputTelemetry,
+                onDismiss = { showAutoEqDialog = false },
+                onToggleEnabled = { enabled ->
+                    updateUser { it.copy(autoSwitchEqByDevice = enabled) }
+                    onUpdateAutoEq(enabled, userData.deviceEqAssignments, userData.customEqProfiles)
+                },
+                onAssignDevice = { category, key ->
+                    val nextMap = userData.deviceEqAssignments.toMutableMap()
+                    if (key.isNullOrBlank()) nextMap.remove(category.name) else nextMap[category.name] = key
+                    updateUser { it.copy(deviceEqAssignments = nextMap) }
+                    onUpdateAutoEq(userData.autoSwitchEqByDevice, nextMap, userData.customEqProfiles)
+                }
             )
         }
 

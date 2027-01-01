@@ -73,8 +73,19 @@ data class AudioOutputConfig(
 )
 
 /**
- * [ID] Telemetri real-time jalur keluaran audio aktif (encoding, sample rate, buffer, latensi, perangkat, dan status bit-perfect).
- * [EN] Real-time telemetry for the active audio output path (encoding, sample rate, buffer, latency, device, and bit-perfect state).
+ * [ID] Kategori perangkat keluaran audio untuk fitur Auto-Switch EQ per perangkat.
+ * [EN] Audio output device category used by per-device Auto-Switch EQ routing.
+ */
+enum class AudioDeviceCategory(val labelId: String, val labelEn: String) {
+    USB_DAC("USB DAC", "USB DAC"),
+    BLUETOOTH("Bluetooth", "Bluetooth"),
+    WIRED("Headset Kabel", "Wired Headset"),
+    SPEAKER("Speaker HP", "Internal Speaker")
+}
+
+/**
+ * [ID] Telemetri real-time jalur keluaran audio aktif (encoding, sample rate, buffer, latensi, perangkat, gapless, dan status bit-perfect).
+ * [EN] Real-time telemetry for the active audio output path (encoding, sample rate, buffer, latency, device, gapless, and bit-perfect state).
  */
 @Immutable
 data class ActiveOutputTelemetry(
@@ -88,7 +99,9 @@ data class ActiveOutputTelemetry(
     val estimatedLatencyMs: Int = 0,
     val deviceName: String = "Internal Speaker",
     val deviceTypeLabel: String = "Speaker",
-    val bitPerfectActive: Boolean = false
+    val deviceCategory: AudioDeviceCategory = AudioDeviceCategory.SPEAKER,
+    val bitPerfectActive: Boolean = false,
+    val gaplessActive: Boolean = false
 )
 
 /**

@@ -76,6 +76,9 @@ data class UserAppData(
     val outputConfig: AudioOutputConfig = AudioOutputConfig(),
     val audioFocusMode: AudioFocusMode = AudioFocusMode.PAUSE,
     val bitPerfectMode: Boolean = false,
+    val gaplessPlayback: Boolean = true,
+    val autoSwitchEqByDevice: Boolean = false,
+    val deviceEqAssignments: Map<String, String> = emptyMap(),
     val customEqProfiles: List<CustomEqProfile> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val crossfadeSecs: Float = 0.0f,
@@ -290,6 +293,14 @@ object UserDataStore {
                 else -> runCatching { NavigationStyle.valueOf(raw) }.getOrDefault(NavigationStyle.BOTTOM_NAVBAR)
             }
 
+            val deviceEqMap = mutableMapOf<String, String>()
+            root.optJSONObject("deviceEqAssignments")?.let { o ->
+                o.keys().forEach { k ->
+                    val v = o.optString(k, "")
+                    if (v.isNotBlank()) deviceEqMap[k] = v
+                }
+            }
+
             UserAppData(
                 favoriteUris = favs,
                 playlists = playlists,
@@ -308,6 +319,9 @@ object UserDataStore {
                     AudioFocusMode.valueOf(root.optString("audioFocusMode", AudioFocusMode.PAUSE.name))
                 }.getOrDefault(AudioFocusMode.PAUSE),
                 bitPerfectMode = root.optBoolean("bitPerfectMode", false),
+                gaplessPlayback = root.optBoolean("gaplessPlayback", true),
+                autoSwitchEqByDevice = root.optBoolean("autoSwitchEqByDevice", false),
+                deviceEqAssignments = deviceEqMap,
                 customEqProfiles = profiles,
                 playbackSpeed = root.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
                 crossfadeSecs = root.optDouble("crossfadeSecs", 0.0).toFloat().coerceIn(0f, 12f),
@@ -366,6 +380,11 @@ object UserDataStore {
             root.put("nowPlayingNavStyle", data.nowPlayingNavStyle.name)
             root.put("audioFocusMode", data.audioFocusMode.name)
             root.put("bitPerfectMode", data.bitPerfectMode)
+            root.put("gaplessPlayback", data.gaplessPlayback)
+            root.put("autoSwitchEqByDevice", data.autoSwitchEqByDevice)
+            root.put("deviceEqAssignments", JSONObject().apply {
+                data.deviceEqAssignments.forEach { (k, v) -> put(k, v) }
+            })
             root.put("listViewMode", data.listViewMode.name)
             root.put("playbackSpeed", data.playbackSpeed.toDouble())
             root.put("crossfadeSecs", data.crossfadeSecs.toDouble())
